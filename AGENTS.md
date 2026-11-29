@@ -11,6 +11,34 @@ Read [`README.md`](README.md) and current code before editing. Verify changes wi
 
 Use only released, schema-pinned contracts for validation -- never raw `main`. The family shared specification at [`FAIR-bioHeaders-Specification`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification) publishes authoritative JSON Schema contracts. Cite the `w3id.org` redirect URLs or raw-tag aliases for reproducible pinning; a latest-schema check is separate from a record's cited version. The family shared selection rules are documented in [`docs/SCHEMA-VERSIONS.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/main/docs/SCHEMA-VERSIONS.md).
 
+## Native language and dependency boundary
+
+This repository uses **Rust and Perl** for implementation, tests and executable
+CI validation logic. Native Perl libraries and standard Perl build/test/package
+tools are permitted. The shared Rust core and its Rust dependencies are permitted
+where required. GitHub Actions workflow YAML and ordinary runner/shell
+orchestration are permitted, but test harnesses, conformance runners, packaging
+checks and executable repository validation should use native Perl or shared
+Rust tooling.
+
+Building, running and testing this repository must not require Python or another
+unrelated language runtime merely to support its infrastructure. Authoritative
+shared conformance vectors may be reused as data; do not require another
+language's implementation to execute the native suite, and do not replace the
+shared vectors with weaker local substitutes.
+
+Future agents must identify and justify any proposed unrelated-language runtime
+dependency before introducing it, and record the justification in the relevant
+issue/PR.
+
+**Current compliance (documentation-only observation; this change does not remove
+gaps):** no `.github/workflows/`, test, script or conformance-runner
+infrastructure is present on this branch at the time of this edit. No
+cross-language runtime dependency was observed in current repository files.
+Bounded follow-up: when CI, tests, packaging checks or conformance runners are
+added, implement them in native Perl and/or shared Rust tooling and keep any
+non-Perl runtime optional, non-required and explicitly justified.
+
 ## Licensing policy
 
 **Software (new project-owned code from March 2025 onward):** MPL-2.0 -- the family standard for new software contributions. David Molik left USDA in February 2025; contributions before that date carry public-domain / PDDL-era terms within the United States. The repo's `LICENSE` documents the provenance split. Do not normalize old notices to the new license, and do not "clean up" a historical PDDL/public-domain line.
