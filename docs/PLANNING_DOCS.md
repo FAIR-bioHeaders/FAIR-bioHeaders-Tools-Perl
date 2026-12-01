@@ -25,7 +25,7 @@ When modules exist, all public modules should follow standard CPAN POD structure
 
 ## 2. Technical Boundary (target, to be confirmed by implementation)
 
-- **Target boundary:** FH parsing, selection, validation, and checksums are intended to follow the FAIR-bioHeaders Rust-core/wrapper direction where adopted; Perl should remain a thin wrapper over the actual binding. Do not document a Rust/C ABI boundary as existing until the implementation and evidence exist.
+- **Target boundary (mandatory target constraint, not yet implemented):** FH parsing, selection, validation, and checksums must run in Rust; Perl must remain a thin wrapper over the actual binding. Do not document a Rust/C ABI boundary or Rust-backed client as existing until the implementation and evidence exist.
 - **Data handling to document once implemented (carry accepted Perl #1 mapping):**
   - Exact bytes versus decoded UTF-8 strings; explicit lengths and embedded NUL handling; UTF8-flagged/octet handling as accepted.
   - Numeric representation: exact-text `Math::BigInt` fallback without NV coercion; exact decimal mode as accepted; do not silently coerce large integers through NV.
