@@ -25,9 +25,9 @@ All modules will follow standard CPAN POD structure.
 ## 3. Technical Boundary: The Rust Wrapper
 - **Rust Ownership**: All FH parsing, validation, and checksum logic reside in the Rust core. Perl is a thin wrapper using the C ABI.
 - **Data Handling**:
-    - **Inputs**: Documentation will explicitly distinguish between raw octets (binary) and decoded UTF-8 strings, including explicit length requirements and Perl's internal UTF8 flags.
-    - **Numerics**: Mapping of Rust numeric types to Perl scalars, including exact-number precision boundaries and lossless data mappings.
-    - **Lifetimes**: Explicit rules for the allocation and release of memory returned from the Rust core to avoid leaks.
+    - **Inputs and output text**: Carry the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531) into POD: downgrade a copy without transcoding, reject wide characters, pass explicit pointer-plus-octet lengths, preserve embedded NULs and use raw filehandle input. Document decoded output text separately.
+    - **Values**: Document native IV/UV bounds, lossless `Math::BigInt` construction from exact text without NV coercion, default NV decimals and `exact => 1` mapping to `Math::BigFloat`, null as `undef`, and `!!1`/`!!0` boolean behavior before and from Perl 5.36.
+    - **Lifetimes**: Document caller-owned versus Rust-owned data, Rust-provided release functions, result release before return or croak, exactly-once `DESTROY` cleanup, borrowed lifetimes and interpreter/thread boundaries, including `CLONE_SKIP`. Never free Rust allocations with Perl/libc allocators.
 
 ## 4. Error Handling and Outcomes
 Documentation will specify a structured mapping of results, distinguishing between recoverable verdicts and non-recoverable exceptions:
