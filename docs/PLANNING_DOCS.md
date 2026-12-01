@@ -25,19 +25,20 @@ All modules will follow standard CPAN POD structure.
 ## 3. Technical Boundary: The Rust Wrapper
 - **Rust Ownership**: All FH parsing, validation, and checksum logic reside in the Rust core. Perl is a thin wrapper using the C ABI.
 - **Data Handling**:
-    - **Inputs**: Documentation will explicitly distinguish between raw octets (binary) and decoded UTF-8 strings.
-    - **Strings**: Handling of embedded NULs, explicit length requirements, and Perl's internal UTF8 flags.
-    - **Numerics, null and booleans**: Follow the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531): IV/UV when representable, otherwise Math::BigInt from exact text without NV coercion; decimals use NV by default and Math::BigFloat from exact text in exact mode; null maps to undef; booleans use !!1/!!0, which are native booleans only on Perl 5.36 and later.
-    - **Lifetimes**: Explicit rules for the allocation and release of memory returned from the Rust core to avoid leaks.
+    - **Inputs and output text**: Carry the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531) into POD: downgrade a copy without transcoding, reject wide characters, pass explicit pointer-plus-octet lengths, preserve embedded NULs and use raw filehandle input. Document decoded output text separately.
+    - **Values**: Document native IV/UV bounds, lossless `Math::BigInt` construction from exact text without NV coercion, default NV decimals and `exact => 1` mapping to `Math::BigFloat`, null as `undef`, and `!!1`/`!!0` boolean behavior before and from Perl 5.36.
+    - **Lifetimes**: Document caller-owned versus Rust-owned data, Rust-provided release functions, result release before return or croak, exactly-once `DESTROY` cleanup, borrowed lifetimes and interpreter/thread boundaries, including `CLONE_SKIP`. Never free Rust allocations with Perl/libc allocators.
 
 ## 4. Error Handling and Outcomes
-Documentation must separate verification verdicts from call failures and unchecked work, per the accepted [Perl #1 design](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1). A successful call, or a successful schema/call result, is never documented as broader validation: each layer stands on its own.
-
-- **Result values (verification verdicts)**: `valid`, `invalid`, `unsupported` and `limit` are distinct structured result values, not conflated with successful validation. `unsupported` and `limit` are outcomes in their own right, not failures of the same kind as `invalid`.
-- **Structured exceptions (call failures)**: IO, cancellation, incompatible-library and internal call failures raise structured exception objects per the accepted Perl #1 mapping; document their exact classes and fields. Abort, double panic, OOM and stack overflow are outside panic containment and are not promised to become recoverable Perl exceptions.
-- **Separated layers**: schema, integrity, parent, model and biology results are reported separately. A successful call does not imply every layer passed, and a pass in one layer (for example a valid schema) must not be described as validation of the others.
-- **NOT_RUN / unchecked**: unknown or unexecuted checks are never reported as successful checks. Unsupported JSON-LD/microdata or any other unsupported layer is an explicit `NOT_RUN`/`unsupported`, never a pass.
-- **Resource safety**: any result/handle release rules before `croak` must be documented and tested.
+Documentation will specify the accepted [Perl #1 result/exception mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531):
+- **Verdicts**: valid, invalid, unsupported and limit are structured returned values; unsupported or unexecuted checks are not passes.
+- **Exceptions**: Invalid-argument, IO, cancelled, incompatible-library and contained internal failures croak with structured exception objects carrying `code`, `fh_rc` and `message`. Contained Rust panics become internal errors; abort, double panic, OOM and stack overflow are outside containment and are not promised to produce catchable Perl exceptions.
+- **NOT_RUN**: Explicitly documenting cases where a check is skipped (e.g., due to a missing parent).
+- **Validation Layers**: Documentation will cover all five validation layers (integrity, schema, parent, model, biology).
+- **Categories**:
+    - **Integrity Errors**: Checksum mismatches.
+    - **Schema Errors**: Violation of the JSON Schema contracts.
+    - **Parent/Model Errors**: Issues with parent links or model-specific constraints.
 
 ## 5. Examples and Testing
 - **Installed Package Examples**: Examples will be designed to run against the installed Perl package and actual binding.
@@ -48,15 +49,15 @@ Documentation must separate verification verdicts from call failures and uncheck
 - **Native Checks**:
     - **POD Syntax**: Use `Pod::Checker` and `Test::Pod` to ensure documentation validity.
     - **Example Execution**: Use `Test::More` or `Test2` to verify that examples are executable and correct.
-- **Fail-Closed Accounting**: Perl-native checks must verify pinned fixture identities/provenance, exact expected vector and assertion counts, and execution receipts. Missing fixtures, zero required vectors, zero executed assertions, and missing or skipped required suites are failures. Primary pass/fail and example assertions remain Perl-native; foreign/reference differentials run only as separately labelled supplemental jobs and are never prerequisites for primary acceptance.
+- **Fail-Closed Accounting**: Primary pass/fail, example assertions and count/provenance/receipt accounting must remain Perl-native. Require the exact expected counts of executed vectors and assertions, verify vector outcomes, and check pinned fixture identity/provenance hashes before use. Fail on zero executed vectors or assertions, missing or skipped required suites/assertions, missing fixtures or provenance mismatches. Record fixture revisions, validator versions and environment limitations. Foreign/reference differentials must be separately labelled supplemental jobs, never primary acceptance oracles or prerequisites for Perl-native acceptance.
 - **Fixtures**: Examples will use the pinned conformance vectors from the `FAIR-bioHeaders-Specification` repository.
 
 ## 6. Distribution and Rendering
-- **MetaCPAN**: Coordinate POD structure for optimal and consistent rendering on MetaCPAN.
+- **MetaCPAN**: Coordinate POD structure for optimal rendering on MetaCPAN.
 - **README**: Maintain a concise README that points to the detailed POD documentation.
 - **Consistency**: Ensure documentation does not duplicate the normative specifications but refers to them for schema details.
 
-## 7. Evidence and Handoff
+## 7. Evidence and Handooff
 Completion of this plan provides the basis for the CPAN release (#4).
 - [ ] POD coverage mapped to API.
 - [ ] Technical boundary for Rust wrapper defined.
