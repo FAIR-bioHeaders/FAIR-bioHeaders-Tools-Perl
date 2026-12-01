@@ -33,7 +33,7 @@ All modules will follow standard CPAN POD structure.
 ## 4. Error Handling and Outcomes
 Documentation will specify a structured mapping of results, distinguishing between verdicts and hard exceptions:
 - **Verdicts**: Positive/negative validation outcomes (e.g., "Valid", "Invalid") returned as values.
-- **Exceptions**: Hard failures (e.g., "Internal Error", "Memory Exhaustion") that trigger `die`.
+- **Exceptions**: Contained call failures raise structured exception objects per the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531). Document their classes and fields; abort, double panic, OOM and stack overflow are outside panic containment and are not promised to become recoverable Perl exceptions.
 - **NOT_RUN**: Explicitly documenting cases where a check is skipped (e.g., due to a missing parent).
 - **Categories**:
     - **Integrity Errors**: Checksum mismatches.
