@@ -27,7 +27,7 @@ All modules will follow standard CPAN POD structure.
 - **Data Handling**:
     - **Inputs**: Documentation will explicitly distinguish between raw octets (binary) and decoded UTF-8 strings.
     - **Strings**: Handling of embedded NULs, explicit length requirements, and Perl's internal UTF8 flags.
-    - **Numerics**: Mapping of Rust numeric types to Perl scalars, including precision boundaries.
+    - **Numerics, null and booleans**: Follow the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531): IV/UV when representable, otherwise Math::BigInt from exact text without NV coercion; decimals use NV by default and Math::BigFloat from exact text in exact mode; null maps to undef; booleans use !!1/!!0, which are native booleans only on Perl 5.36 and later.
     - **Lifetimes**: Explicit rules for the allocation and release of memory returned from the Rust core to avoid leaks.
 
 ## 4. Error Handling and Outcomes
