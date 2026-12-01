@@ -49,7 +49,7 @@ Documentation will specify the accepted [Perl #1 result/exception mapping](https
 - **Native Checks**:
     - **POD Syntax**: Use `Pod::Checker` and `Test::Pod` to ensure documentation validity.
     - **Example Execution**: Use `Test::More` or `Test2` to verify that examples are executable and correct.
-- **Fail-Closed Accounting**: CI must implement fail-closed guards: a test run is only successful if the exact count of expected vectors is processed and verified, and each fixture's identity/provenance is checked via hash before use. Any missing vector or provenance mismatch results in a failure.
+- **Fail-Closed Accounting**: Primary pass/fail, example assertions and count/provenance/receipt accounting must remain Perl-native. Require the exact expected counts of executed vectors and assertions, verify vector outcomes, and check pinned fixture identity/provenance hashes before use. Fail on zero executed vectors or assertions, missing or skipped required suites/assertions, missing fixtures or provenance mismatches. Record fixture revisions, validator versions and environment limitations. Foreign/reference differentials must be separately labelled supplemental jobs, never primary acceptance oracles or prerequisites for Perl-native acceptance.
 - **Fixtures**: Examples will use the pinned conformance vectors from the `FAIR-bioHeaders-Specification` repository.
 
 ## 6. Distribution and Rendering
