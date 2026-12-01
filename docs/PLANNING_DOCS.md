@@ -30,9 +30,9 @@ All modules will follow standard CPAN POD structure.
     - **Lifetimes**: Document caller-owned versus Rust-owned data, Rust-provided release functions, result release before return or croak, exactly-once `DESTROY` cleanup, borrowed lifetimes and interpreter/thread boundaries, including `CLONE_SKIP`. Never free Rust allocations with Perl/libc allocators.
 
 ## 4. Error Handling and Outcomes
-Documentation will specify a structured mapping of results, distinguishing between recoverable verdicts and non-recoverable exceptions:
-- **Verdicts**: Positive/negative validation outcomes (e.g., "Valid", "Invalid") returned as values.
-- **Exceptions**: Non-recoverable failures (e.g., OOM, internal Rust panic, memory exhaustion) that trigger `die`.
+Documentation will specify the accepted [Perl #1 result/exception mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531):
+- **Verdicts**: valid, invalid, unsupported and limit are structured returned values; unsupported or unexecuted checks are not passes.
+- **Exceptions**: Invalid-argument, IO, cancelled, incompatible-library and contained internal failures croak with structured exception objects carrying `code`, `fh_rc` and `message`. Contained Rust panics become internal errors; abort, double panic, OOM and stack overflow are outside containment and are not promised to produce catchable Perl exceptions.
 - **NOT_RUN**: Explicitly documenting cases where a check is skipped (e.g., due to a missing parent).
 - **Validation Layers**: Documentation will cover all five validation layers (integrity, schema, parent, model, biology).
 - **Categories**:
