@@ -31,14 +31,13 @@ All modules will follow standard CPAN POD structure.
     - **Lifetimes**: Explicit rules for the allocation and release of memory returned from the Rust core to avoid leaks.
 
 ## 4. Error Handling and Outcomes
-Documentation will specify a structured mapping of results, distinguishing between verdicts and hard exceptions:
-- **Verdicts**: Positive/negative validation outcomes (e.g., "Valid", "Invalid") returned as values.
-- **Exceptions**: Contained call failures raise structured exception objects per the accepted [Perl #1 mapping](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1#issuecomment-7172957531). Document their classes and fields; abort, double panic, OOM and stack overflow are outside panic containment and are not promised to become recoverable Perl exceptions.
-- **NOT_RUN**: Explicitly documenting cases where a check is skipped (e.g., due to a missing parent).
-- **Categories**:
-    - **Integrity Errors**: Checksum mismatches.
-    - **Schema Errors**: Violation of the JSON Schema contracts.
-    - **Parent/Model Errors**: Issues with parent links or model-specific constraints.
+Documentation must separate verification verdicts from call failures and unchecked work, per the accepted [Perl #1 design](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1). A successful call, or a successful schema/call result, is never documented as broader validation: each layer stands on its own.
+
+- **Result values (verification verdicts)**: `valid`, `invalid`, `unsupported` and `limit` are distinct structured result values, not conflated with successful validation. `unsupported` and `limit` are outcomes in their own right, not failures of the same kind as `invalid`.
+- **Structured exceptions (call failures)**: IO, cancellation, incompatible-library and internal call failures raise structured exception objects per the accepted Perl #1 mapping; document their exact classes and fields. Abort, double panic, OOM and stack overflow are outside panic containment and are not promised to become recoverable Perl exceptions.
+- **Separated layers**: schema, integrity, parent, model and biology results are reported separately. A successful call does not imply every layer passed, and a pass in one layer (for example a valid schema) must not be described as validation of the others.
+- **NOT_RUN / unchecked**: unknown or unexecuted checks are never reported as successful checks. Unsupported JSON-LD/microdata or any other unsupported layer is an explicit `NOT_RUN`/`unsupported`, never a pass.
+- **Resource safety**: any result/handle release rules before `croak` must be documented and tested.
 
 ## 5. Examples and Testing
 - **Installed Package Examples**: Examples will be designed to run against the installed Perl package and actual binding.
