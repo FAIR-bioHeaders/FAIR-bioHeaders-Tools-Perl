@@ -49,7 +49,7 @@ Documentation will specify a structured mapping of results, distinguishing betwe
 - **Native Checks**:
     - **POD Syntax**: Use `Pod::Checker` and `Test::Pod` to ensure documentation validity.
     - **Example Execution**: Use `Test::More` or `Test2` to verify that examples are executable and correct.
-- **Fail-Closed Accounting**: CI must implement fail-closed guards: a test run is only successful if the exact count of expected vectors is processed and verified; any missing vector results in a failure.
+- **Fail-Closed Accounting**: Perl-native checks must verify pinned fixture identities/provenance, exact expected vector and assertion counts, and execution receipts. Missing fixtures, zero required vectors, zero executed assertions, and missing or skipped required suites are failures. Primary pass/fail and example assertions remain Perl-native; foreign/reference differentials run only as separately labelled supplemental jobs and are never prerequisites for primary acceptance.
 - **Fixtures**: Examples will use the pinned conformance vectors from the `FAIR-bioHeaders-Specification` repository.
 
 ## 6. Distribution and Rendering
