@@ -1,4 +1,19 @@
-# Perl Documentation Plan: FAIR BioHeaders Toolkit
+# Perl Documentation Plan: FAIR BioHeaders Toolkit (Tools-Perl #3)
+
+**Status:** planning artifact for [FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl#3](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/3).
+**Agent:** Veronica (Iceman Contributor Free, opencode-go) | **Family:** Iceman
+**Date:** 2026-12-01 (completion pass; reconciles original criteria and reopen audits #issuecomment-7322568759 / #issuecomment-7327689556)
+
+This document is **planning only**. It does not implement bindings/modules/workflows, build artifacts, upload to CPAN, or claim executed installed-package evidence. Proposed examples are PROPOSED/unverified until executed against an installed package and actual binding with recorded evidence.
+
+## Evidence / label legend
+
+| Label | Meaning |
+|---|---|
+| **CURRENT (observed)** | Observed in current repository state/evidence on cited revision. |
+| **PROPOSED / unverified** | Planned future behavior/documentation/test; not executed and not a support claim. |
+| **NOT_RUN** | Identified but not executed; never a pass. |
+| **BLOCKED** | Cannot be completed until named dependency/gate is satisfied. |
 
 This document outlines the plan for the POD (Plain Old Documentation) and API examples for the Rust-backed Perl client.
 
@@ -140,3 +155,23 @@ Completion of this plan provides the basis for implementation follow-up (#1/#2) 
 - [ ] Proposed Perl/OS/CPU/libc/thread/integer-width/core/ABI/contracts documentation matrix recorded as planning, with evidence requirements.
 - [ ] Installation/native discovery troubleshooting and upgrade/rollback guidance planned.
 - [ ] Support ownership, documentation source/versioning, and candidate-release handoff recorded.
+
+## 12. Original acceptance criteria verification (#3)
+
+| #3 criterion | Plan coverage | Status |
+|---|---|---|
+| 1. Specify POD coverage for NAME, SYNOPSIS, installation, supported Perl/platform/core/ABI/contracts, API arguments/return values, diagnostics/exceptions, limits, examples, troubleshooting, upgrade/rollback, licensing and support ownership. | §2, §3, §4, §5, §6, §7, §10 | **Satisfied by plan** (all required POD sections named; support/ownership/versioned handoff explicit). |
+| 2. Document the thin-wrapper boundary: all FH parsing, selection, validation and checksums run in Rust. Describe exact-byte versus decoded-text inputs, explicit lengths, embedded NULs, UTF8-flagged values, numeric/undef/boolean representation and lifetime/release rules. | §4, §5 | **Satisfied by plan** (preserves accepted Perl #1 mapping). |
+| 3. Describe structured invalid/unsupported/limit/internal outcomes and separate schema/integrity/parent/model/biology results; unknown or unexecuted checks are not successful checks. | §5, §8 | **Satisfied by plan**. |
+| 4. Define examples through the installed Perl package and actual binding, including valid input, one-byte tampering, unsupported core/contract, structured errors and safe resource cleanup. Keep examples proposed until future implementation is tested; do not invent working commands or checksums. | §8 | **Satisfied by plan** (PROPOSED/unverified). |
+| 5. Plan Perl-native POD syntax/link/coverage and executable-example checks using maintained Perl tooling such as Pod::Checker/Test::Pod and Test::More/Test2. Primary pass/fail, example assertions and count/provenance/receipt accounting must remain Perl-native. | §8 | **Satisfied by plan** (fail-closed zero/missing/skipped/provenance guards preserved). |
+| 6. Coordinate README/MetaCPAN rendering and CPAN-installed perldoc availability without duplicating normative specifications; document current support from one reviewed capability source. | §9, §3 | **Satisfied by plan**. |
+| 7. Record source/versioned examples and acceptance evidence required before POD is claimed complete and before CPAN release. This issue is documentation planning only; no module scaffold, generated docs or implementation is created now. | §10, §11 | **Satisfied by plan**. |
+| 8. Keep foreign/reference differential checks in separately labelled supplemental jobs, never as the primary POD/example oracle or a prerequisite for Perl-native acceptance. Rust binding calls and ordinary build infrastructure remain allowed. | §8, §1 | **Satisfied by plan**. |
+
+## 13. Boundaries / non-claims
+
+- No module scaffold, binding implementation, workflow, package artifact, CPAN upload, or publication performed.
+- No supported platform/target claimed without dated installed-package evidence; matrix cells are proposed/unverified unless explicitly evidenced.
+- No owner consent invented; maintenance/release owner assignment is recorded as handoff item.
+- No executed examples or fabricated checksums/commands.
