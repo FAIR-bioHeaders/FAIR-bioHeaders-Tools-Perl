@@ -1,53 +1,71 @@
 # Perl Documentation Plan: FAIR BioHeaders Toolkit
 
-This document outlines the plan for the POD (Plain Old Documentation) and API examples for the Rust-backed Perl client.
+**Status:** planning artifact for [FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl#3](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/3).
+**Scope:** planning only. No source files, module scaffold, bindings, workflows, POD, artifacts, CPAN submissions, or releases are created by this plan.
 
-## 1. Documentation Scope and POD Coverage
-All modules will follow standard CPAN POD structure.
-- **Required Sections**:
-    - `NAME`: Module name and a one-line description.
-    - `SYNOPSIS`: Clear, executable examples of the most common use cases.
-    - `DESCRIPTION`: Detailed explanation of the module's purpose and the Rust-backed architecture.
-    - `INSTALLATION`: Requirements for the Rust toolchain and CPAN installation.
-    - `API REFERENCE`: Detailed documentation of every public method/function.
-        - Arguments (types, required/optional).
-        - Return values (scalar, array, hash).
-        - Diagnostics (how errors are reported, e.g., `die` vs returning `undef`).
-    - `LIMITS`: Documentation of resource limits and supported FH types.
-    - `LICENSE`: Explicit reference to the MPL-2.0 license and historical provenance.
+## 0. Current repository state and prerequisites
 
-## 2. Technical Boundary: The Rust Wrapper
-- **Rust Ownership**: All FH parsing, validation, and checksum logic reside in the Rust core. Perl is a thin wrapper using the C ABI.
-- **Data Handling**:
-    - **Inputs**: Distinction between raw bytes (binary) and decoded UTF-8 strings.
-    - **Strings**: Handling of embedded NULs and explicit length requirements.
-    - **Numerics**: Mapping of Rust numeric types to Perl scalars.
-    - **Lifetimes**: Documentation of when Rust-allocated memory is freed.
+As of this plan, the repository contains only `.github/FUNDING.yml`, `AGENTS.md`, and this planning document on the default branch `licensing-guidance-perl` (PR base is `licensing-guidance-perl`; the repo has no `main`). There is **no Perl implementation** (`lib/`, `.pm` modules, tests, `dist.ini`/`Makefile.PL`/`Build.PL`) in the tree yet.
 
-## 3. Error Handling and Outcomes
-Documentation will specify how the wrapper handles different result categories:
-- **Integrity Errors**: Checksum mismatches.
-- **Schema Errors**: Violation of the JSON Schema contracts.
-- **Parent/Model Errors**: Issues with parent links or model-specific constraints.
-- **Unsupported Forms**: Explicitly documenting which serializations are not yet supported.
+This plan is therefore prerequisite-aware: it defines the POD/documentation work to be executed after the Perl client and its binding/runtime boundary are scaffolded and implemented. It does **not** assert that a Rust-backed Perl client, C ABI, or specific module layout already exists. Architecture statements below are target constraints to be confirmed by implementation issues [#1](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1) and [#2](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/2) before being documented as implemented behavior.
 
-## 4. Examples and Testing
-- **Installed Package Examples**: Examples will be designed to run against the installed Perl package and actual binding.
-- **Scenario-based Examples**:
-    - **Valid**: Successful read/verify of compliant headers.
-    - **Tampered**: Detecting single-byte mutations.
-    - **Unsupported**: Behavior when encountering unsupported core versions.
-- **Native Checks**:
-    - **POD Syntax**: Use `Pod::Checker` and `Test::Pod` to ensure documentation validity.
-    - **Example Execution**: Use `Test::More` or `Test2` to verify that examples are executable and correct.
-- **Fixtures**: Examples will use the pinned conformance vectors from the `FAIR-bioHeaders-Specification` repository.
+## 1. Documentation Scope and POD Coverage (planned)
 
-## 5. Distribution and Rendering
-- **MetaCPAN**: Coordinate POD structure for optimal rendering on MetaCPAN.
-- **README**: Maintain a concise README that points to the detailed POD documentation.
-- **Consistency**: Ensure documentation does not duplicate the normative specifications but refers to them for schema details.
+When modules exist, all public modules should follow standard CPAN POD structure.
+
+- **Required sections**:
+  - `NAME`: module name and one-line description.
+  - `SYNOPSIS`: executable examples of common use cases (tested before claimed).
+  - `DESCRIPTION`: module purpose and the actual implemented architecture/binding boundary (only as evidenced).
+  - `INSTALLATION`: Perl version/platform prerequisites, build/runtime dependencies, and source/install paths as actually supported.
+  - `API REFERENCE`: every public method/function, with arguments (types, required/optional), return values (scalar/array/hash/ref), diagnostics/exceptions (`die`/croak/structured return as actually implemented), and side effects/resource cleanup.
+  - `LIMITS`: supported FH types/contracts/serializations and explicit unsupported forms.
+  - `LICENSE`: MPL-2.0 for new project-owned code and historical provenance notes per `AGENTS.md`/`LICENSE` once present.
+- **Coverage control:** map POD sections to public API symbols; no undocumented public method once implementation lands.
+
+## 2. Technical Boundary (target, to be confirmed by implementation)
+
+- **Target boundary:** FH parsing, selection, validation, and checksums are intended to follow the FAIR-bioHeaders Rust-core/wrapper direction where adopted; Perl should remain a thin wrapper over the actual binding. Do not document a Rust/C ABI boundary as existing until the implementation and evidence exist.
+- **Data handling to document once implemented:**
+  - Exact bytes versus decoded UTF-8 strings.
+  - Explicit lengths and embedded NUL handling.
+  - UTF8-flagged values and encoding behavior.
+  - Numeric/undef/boolean representation and precision/round-trip limits.
+  - Lifetime/release rules for any foreign-allocated memory/handles.
+
+## 3. Error Handling and Outcomes (planned)
+
+Documentation must specify how the actual implementation reports:
+- **Integrity errors:** checksum mismatches/tampering.
+- **Schema/contract errors:** JSON Schema/contract violations.
+- **Parent/model/biology results:** where applicable; separate from header schema/integrity checks.
+- **Unsupported/limit/internal outcomes:** explicit, not silent success.
+- **Unknown or unexecuted checks:** never reported as successful checks.
+
+## 4. Examples and Testing (planned, after implementation)
+
+- **Installed-package examples:** run against installed Perl package and actual binding; no fabricated commands/checksums.
+- **Scenario coverage:** valid, one-byte tampering, unsupported core/contract, structured errors, and safe resource cleanup.
+- **Native checks:**
+  - POD syntax/link/coverage: `Pod::Checker`, `Test::Pod`, coverage tooling as adopted.
+  - Executable examples: `Test::More`/`Test2` or equivalent Perl-native tests.
+  - Primary pass/fail, assertions, count/provenance/receipt accounting remain Perl-native; foreign/Rust-only drivers are supplemental only if separately labeled.
+- **Fixtures:** use pinned conformance vectors/fixtures from `FAIR-bioHeaders-Specification` with recorded provenance.
+
+## 5. Distribution and Rendering (planned)
+
+- **MetaCPAN:** structure POD for MetaCPAN rendering once distribution exists.
+- **README:** concise README pointing to detailed POD; do not duplicate normative specifications.
+- **CPAN:** perldoc/install behavior documented only after actual CPAN/package evidence exists.
 
 ## 6. Evidence and Handoff
-Completion of this plan provides the basis for the CPAN release (#4).
-- [ ] POD coverage mapped to API.
-- [ ] Technical boundary for Rust wrapper defined.
+
+This plan provides prerequisite documentation planning for [#4](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/4) (CPAN release planning) but is not implementation or release evidence.
+
+- [ ] Implementation prerequisite (#1/#2) landed with evidence and actual module/API surface.
+- [ ] POD coverage mapped to public API.
+- [ ] Technical boundary documented as implemented (not assumed).
+- [ ] Native Perl POD/example checks pass in required environment.
+- [ ] Installed-package examples and provenance recorded.
+
+No runtime, CPAN, or support claims are made by completing this planning artifact.
