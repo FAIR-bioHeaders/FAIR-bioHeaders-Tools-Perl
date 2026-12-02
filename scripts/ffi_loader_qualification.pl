@@ -48,6 +48,31 @@ for my $k (qw(lib expect_abi_major expect_abi_minor expect_engine)) {
     die "missing required --" . ($k =~ s/_/-/gr) . "\n" unless defined $opt{$k};
 }
 
+my @REQUIRED_CHECKS = (
+    'discovery refuse: missing path',
+    'discovery refuse: ambiguous system name',
+    'discovery refuse: ambiguous short name',
+    'discovery refuse: relative path with slash',
+    'discovery refuse: empty path',
+    'discovery refuse: directory',
+    'discover intended candidate',
+    'load explicit absolute path',
+    'abi major',
+    'abi minor',
+    'candidate ABI compatible',
+    'engine version',
+    'candidate compatible',
+    'ambiguous refused before loader',
+    'non-matching filename refused',
+    'options_new',
+    'engine_new',
+    'engine_free success',
+    'options_free',
+    'null free no-op',
+    'non-zero checks executed',
+    'required checks satisfied',
+);
+
 my $receipt = {
     kind => 'perl-ffi-loader-qualification',
     issue => 'https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/2',
@@ -65,12 +90,21 @@ my $receipt = {
         ccname => ($Config{ccname} || $Config{cc} || ''),
     },
     artifact => {},
+    required_checks => [@REQUIRED_CHECKS],
     checks => [],
 };
 my $qualification_completed = 0;
+my %seen_checks;
 
 sub record_check {
     my (%c) = @_;
+    my $name = $c{name} // '';
+    if ($name ne '') {
+        if ($seen_checks{$name}++) {
+            $c{ok} = 0;
+            $c{error} = "duplicate required check name: $name";
+        }
+    }
     push @{$receipt->{checks}}, \%c;
     return $c{ok};
 }
@@ -281,6 +315,46 @@ my $ran = Test::More->builder->current_test;
 ok($ran > 0, 'non-zero checks executed');
 record_check(name => 'non-zero checks executed', ok => ($ran > 0) ? 1 : 0, count => $ran);
 
+sub required_checks_satisfied {
+    my (%seen, @problems);
+    for my $c (@{$receipt->{checks}}) {
+        my $name = $c->{name} // '';
+        next if $name eq '';
+        $seen{$name}++;
+        push @problems, "duplicate check: $name" if $seen{$name} > 1;
+        push @problems, "required check not ok: $name" if !$c->{ok};
+    }
+    for my $req (@REQUIRED_CHECKS) {
+        push @problems, "missing required check: $req" if !$seen{$req};
+    }
+    my $builder = eval { Test::More->builder };
+    if ($builder) {
+        for my $d ($builder->details) {
+            my $type = $d->{type} || '';
+            my $name = $d->{name} || '(unnamed)';
+            if ($type eq 'skip') {
+                push @problems, "TAP skip not allowed: $name";
+            }
+            elsif ($type eq 'todo') {
+                push @problems, "TAP todo not allowed: $name";
+            }
+        }
+    }
+    return (scalar(@problems) == 0, \@problems);
+}
+
+# Record provisionally so the manifest can verify its own presence; update after evaluation.
+my $req_record = { name => 'required checks satisfied', ok => 1, problems => [] };
+push @{$receipt->{checks}}, $req_record;
+$seen_checks{'required checks satisfied'}++;
+my ($req_ok, $req_problems) = required_checks_satisfied();
+$req_record->{ok} = $req_ok ? 1 : 0;
+$req_record->{problems} = $req_problems;
+ok($req_ok, 'required checks present, unique, successful, and no TAP skip/todo');
+for my $p (@$req_problems) {
+    diag("required-check failure: $p");
+}
+
 $qualification_completed = 1;
 
 END {
@@ -288,12 +362,17 @@ END {
         my $builder = eval { Test::More->builder };
         my $ran = $builder ? $builder->current_test : 0;
         my $passing = $builder && $builder->is_passing ? 1 : 0;
-        my $completed = $qualification_completed && $ran > 0 && $passing;
+        my ($req_ok, $req_problems) = eval { required_checks_satisfied() };
+        $req_ok = 0 if $@;
+        push @$req_problems, "required-check evaluation failed: $@" if $@;
+        my $completed = $qualification_completed && $ran > 0 && $passing && $req_ok;
         $receipt->{status} = $completed ? 'PASS' : 'FAIL';
+        $receipt->{required_check_failures} = $req_problems;
         $receipt->{tests} = {
             ran => $ran,
             passing => $passing,
             completed => $qualification_completed ? 1 : 0,
+            required_checks_ok => $req_ok ? 1 : 0,
         };
         my $write_error;
         eval {
@@ -307,6 +386,7 @@ END {
             warn "receipt write failed: $write_error";
             exit 1;
         }
+        exit 1 unless $completed;
     }
 }
 

@@ -49,12 +49,17 @@ PERL5LIB=/private/var/folders/8h/k60h1ytj1h1b_l_gz71g2w1j228r20/T/opencode/perl-
   --receipt /tmp/perl-ffi-loader-qualification-receipt.json
 ```
 
-Result: **PASS 7/7 subtests**. Receipt: `/tmp/perl-ffi-loader-qualification-receipt.json` (sha256 recorded at execution time; local temp path). Key observed controls:
+Result: **PASS 9/9 top-level TAP tests**; **22/22 required named check identities** recorded as successful in receipt (no missing, duplicate, skipped, or TODO required checks). Receipt (refreshed at this head): `issue-review/perl-issue2-packaging-prep-20261202/ffi-loader-qualification-receipt-refreshed.json`.
 
-- Discovery refused: missing path, ambiguous system name `libfhcore.dylib`, ambiguous short name `fhcore`, empty path, directory, non-matching filename.
+Count semantics: top-level TAP tests are the Test::More plan/subtests visible in TAP output; required named check identities are the fail-closed receipt manifest entries (exact names) that must each be present exactly once with `ok=1`. These counts are related but not identical; both must pass.
+
+Key observed controls:
+
+- Discovery refused: missing path, ambiguous system name `libfhcore.dylib`, ambiguous short name `fhcore`, relative path with slash, empty path, directory, non-matching filename.
 - Loaded explicit absolute path only; ABI 0.3 / engine 0.2.0 matched expected.
 - Lifecycle smoke passed: options/engine new/free; NULL frees no-op.
 - Non-zero checks executed guard present.
+- Required-check manifest present/unique/successful; TAP skip/todo rejected fail-closed.
 
 ## 2. Loader failures, byte/length/error/lifetime behavior, and cleanup
 
@@ -96,7 +101,7 @@ From `issue-review/perl-ffi-platypus-probe-20261201/receipt.txt` (7/7 pass, 2026
 |---|---|---|
 | Exact C ABI artifact build from pinned commit | OBSERVED | Tools `831eaf700f4018d4a6fe38ed58e0971a22acf4f6`, `cargo build -p fair-bioheaders-tools-capi --lib`, isolated `CARGO_TARGET_DIR`, debug libfhcore.dylib sha256 `4b0b6ffa...a624`. |
 | FFI::Platypus available in isolated Perl local lib | OBSERVED | FFI::Platypus 2.12 installed by cpanm into `/private/var/folders/.../opencode/perl-ffi-probe/local`; no system Perl modification. |
-| Loader qualification against exact artifact | OBSERVED | `scripts/ffi_loader_qualification.pl` PASS 7/7, receipt above. |
+| Loader qualification against exact artifact | OBSERVED | `scripts/ffi_loader_qualification.pl` PASS 9/9 top-level TAP tests, 22/22 required named check identities; refreshed receipt in issue-review. |
 | Full offline vendored Cargo build inside Perl dist install flow (`FFI::Build::File::Cargo`) | NOT_RUN | Requires production packaging scaffold and build integration; G1/exact-ABI gated. |
 | Clean installed-distribution acceptance across promised matrix | NOT_RUN | No production dist/install yet. |
 
@@ -112,7 +117,7 @@ From `issue-review/perl-ffi-platypus-probe-20261201/receipt.txt` (7/7 pass, 2026
 
 | Field | Measured value |
 |---|---|
-| Date | 2026-12-02 (loader qualification), 2026-12-01 (FFI probe) |
+| Date | 2026-12-02 (loader qualification refresh + negative controls), 2026-12-01 (FFI probe) |
 | OS | darwin 26.0 |
 | CPU/archname | darwin-thread-multi-2level / arm64 (Mach-O arm64 dylib) |
 | Perl | 5.034001 |
@@ -127,6 +132,8 @@ From `issue-review/perl-ffi-platypus-probe-20261201/receipt.txt` (7/7 pass, 2026
 | Engine version | 0.2.0 (observed) |
 | libfhcore.dylib sha256 | `4b0b6ffa4839c683161098d558e88a4501c8dc0b63819d4c97b8c66d211fa624` |
 | libfhcore.dylib size | 21976048 bytes |
+
+**Artifact identity note:** this qualification is against the exact debug `libfhcore` built from Tools `831eaf700f4018d4a6fe38ed58e0971a22acf4f6` (ABI 0.3, engine 0.2.0). It is **not** qualification of the released engine 0.3.0 or any other artifact. Future qualification against engine 0.3.x/release artifacts must record new exact identities and receipts; do not silently reuse this receipt.
 
 Unmeasured targets remain **PROPOSED/NOT_RUN**: linux x86_64 glibc, linux aarch64 glibc, macOS x86_64, Windows, Alpine/musl, 32-bit IV, non-threaded Perl, other Perl versions, release-built artifacts, installed-distribution layout.
 
@@ -157,7 +164,19 @@ Unmeasured targets remain **PROPOSED/NOT_RUN**: linux x86_64 glibc, linux aarch6
 - **Rollback:** retain prior known-good dist/artifact identity and checksums. Reinstall prior exact version; verify ABI handshake and smoke tests. Rollback complete only when Perl wrapper + native artifact + metadata are consistent; never mix new wrapper with old incompatible native artifact.
 - **Refusal behavior:** incompatible ABI/engine/checksum => structured error, no silent fallback, no arbitrary system library load.
 
-## 6. CPAN #4 handoff
+## 6. Negative controls and fail-closed qualification evidence
+
+- `scripts/ffi_loader_qualification.pl` enforces a required named-check manifest: missing, duplicated, skipped, or TODO required checks fail closed; top-level TAP skip/todo is rejected. Receipt includes `required_checks`, `checks`, `required_check_failures`, and `tests.required_checks_ok`.
+- `scripts/ffi_loader_negative_controls.t` provides executable negative controls (OBSERVED when run with exact artifact): injected lifecycle `skip_all` fails closed with nonzero exit and FAIL receipt; missing required check fails closed; duplicate required check fails closed; ABI mismatch fails closed; engine version mismatch fails closed; unwritable receipt fails closed.
+- The 2026-12-02 reviewed-head finding (lifecycle skip_all reported PASS) is covered by the negative control and no longer reproduces on the fixed script.
+
+## 7. CI reconciliation (explicit)
+
+- **Previous state:** no CI workflows configured on default branch; check collection empty. An empty check collection is **not** a green gate and **not** an automatic N/A.
+- **Bounded native check added in this PR:** `.github/workflows/perl-qualification.yml` runs on ubuntu-24.04, builds the exact pinned Tools C ABI source (`831eaf700f4018d4a6fe38ed58e0971a22acf4f6`, ABI 0.3 / engine 0.2.0), runs Perl syntax checks, runs loader qualification, and runs fail-closed negative controls. It is a bounded loader-qualification check only.
+- **Remaining gates / not covered by this workflow:** full offline vendored Cargo build inside Perl dist install flow; clean installed-distribution acceptance across promised matrix; other OS/CPU/libc/Perl-version/IV-width/threading targets; release-built engine 0.3.x artifacts; CPAN packaging/release gates; G1/exact-ABI production-binding gate. Missing/unexecuted gates remain NOT_RUN/BLOCKED, not pass.
+
+## 8. CPAN #4 handoff
 
 This preparation does **not** perform #4. Handoff to [#4](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/4) requires:
 
@@ -169,7 +188,7 @@ This preparation does **not** perform #4. Handoff to [#4](https://github.com/FAI
 - Human PAUSE upload decision, exact artifact identity, checksums/signatures/provenance, and rollback owner recorded.
 - No CPAN availability/indexing claim before actual upload/index/install evidence.
 
-## 7. Non-claims
+## 9. Non-claims
 
 - No production Perl module scaffold.
 - No CPAN upload, namespace claim, account creation, release, or image push.
@@ -177,3 +196,4 @@ This preparation does **not** perform #4. Handoff to [#4](https://github.com/FAI
 - No arbitrary system library substituted.
 - No unmeasured platform/support claim.
 - No G1 gate closure claimed.
+- No full offline source-build/installed-distribution qualification claimed by this bounded loader qualification.

@@ -1,0 +1,78 @@
+name: Perl loader qualification (bounded)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'docs/PACKAGING_PREPARATION.md'
+      - '.github/workflows/perl-qualification.yml'
+  push:
+    branches: [licensing-guidance-perl]
+    paths:
+      - 'scripts/**'
+      - 'docs/PACKAGING_PREPARATION.md'
+      - '.github/workflows/perl-qualification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    name: Loader qualification + negative controls (linux-x86_64)
+    runs-on: ubuntu-24.04
+    env:
+      TOOLS_COMMIT: 831eaf700f4018d4a6fe38ed58e0971a22acf4f6
+      EXPECT_ABI_MAJOR: "0"
+      EXPECT_ABI_MINOR: "3"
+      EXPECT_ENGINE: "0.2.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout pinned Tools C ABI source
+        uses: actions/checkout@v4
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: 831eaf700f4018d4a6fe38ed58e0971a22acf4f6
+          path: tools-src
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Install Perl FFI::Platypus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpanminus libffi-dev
+          cpanm --notest --local-lib-contained perl-local FFI::Platypus
+
+      - name: Build exact libfhcore
+        run: |
+          cargo build -p fair-bioheaders-tools-capi --lib --manifest-path tools-src/Cargo.toml
+          test -f tools-src/target/debug/libfhcore.so
+
+      - name: Syntax checks
+        run: |
+          perl -c scripts/ffi_loader_qualification.pl
+          perl -c scripts/ffi_loader_negative_controls.t
+
+      - name: Loader qualification (exact artifact)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          perl scripts/ffi_loader_qualification.pl \
+            --lib "$PWD/tools-src/target/debug/libfhcore.so" \
+            --expect-abi-major "$EXPECT_ABI_MAJOR" \
+            --expect-abi-minor "$EXPECT_ABI_MINOR" \
+            --expect-engine "$EXPECT_ENGINE" \
+            --receipt "$RUNNER_TEMP/loader-receipt.json"
+          jq -e '.status=="PASS" and .tests.required_checks_ok==1' "$RUNNER_TEMP/loader-receipt.json"
+
+      - name: Negative controls (fail-closed)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+          FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
+          FHCORE_ABI_MAJOR: "0"
+          FHCORE_ABI_MINOR: "3"
+          FHCORE_ENGINE_VERSION: "0.2.0"
+        run: |
+          perl scripts/ffi_loader_negative_controls.t
