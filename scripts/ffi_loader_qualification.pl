@@ -23,6 +23,7 @@ use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 use File::Basename qw(basename);
 use File::Spec;
+use File::Temp qw(tempfile);
 use Getopt::Long qw(GetOptions);
 use JSON::PP;
 use Scalar::Util qw(blessed looks_like_number);
@@ -66,6 +67,7 @@ my $receipt = {
     artifact => {},
     checks => [],
 };
+my $qualification_completed = 0;
 
 sub record_check {
     my (%c) = @_;
@@ -94,12 +96,10 @@ sub discover_candidate {
     my ($input) = @_;
     return { ok => 0, reason => 'missing path' } unless defined $input && length $input;
     return { ok => 0, reason => 'ambiguous empty path' } if $input =~ /\A\s*\z/;
-    # Refuse relative ambiguous names that would cause system search.
-    if ($input !~ m{\A/} && $input !~ m{\A[A-Za-z]:[\\/]} ) {
-        # allow absolute; refuse plain names like "fhcore" / "libfhcore.dylib"
-        if ($input !~ m{[\\/]} ) {
-            return { ok => 0, reason => 'ambiguous non-path name; system library search refused' };
-        }
+    unless ($input =~ m{\A/} || $input =~ m{\A[A-Za-z]:[\\/]}) {
+        return { ok => 0, reason => 'ambiguous non-path name; system library search refused' }
+            unless $input =~ m{[\\/]};
+        return { ok => 0, reason => 'absolute path required' };
     }
     my $abs = abs_path($input);
     return { ok => 0, reason => 'path does not resolve' } unless defined $abs;
@@ -123,6 +123,7 @@ subtest 'discovery refuses missing/incompatible/ambiguous candidates' => sub {
         ['missing path', '/no/such/libfhcore.dylib', qr/does not resolve|not a regular file/],
         ['ambiguous system name', 'libfhcore.dylib', qr/ambiguous non-path name/],
         ['ambiguous short name', 'fhcore', qr/ambiguous non-path name/],
+        ['relative path with slash', './libfhcore.dylib', qr/absolute path required/],
         ['empty path', '', qr/missing path|ambiguous empty path/],
         ['directory', File::Spec->tmpdir, qr/not a regular file/],
     );
@@ -162,12 +163,6 @@ BAIL_OUT('cannot load intended library') unless $load_ok;
 # Attach required ABI/version symbols (actual capi ABI 0.3)
 $ffi->attach(fh_abi_major => [] => 'uint32');
 $ffi->attach(fh_abi_minor => [] => 'uint32');
-$ffi->attach(fh_engine_version => ['opaque','opaque'] => 'sint32'); # (const uint8_t **p, size_t *n)
-$ffi->attach(fh_engine_new => ['opaque','opaque','opaque'] => 'sint32');
-$ffi->attach(fh_engine_free => ['opaque'] => 'void');
-$ffi->attach(fh_error_free  => ['opaque'] => 'void');
-$ffi->attach(fh_options_new => ['opaque'] => 'sint32');
-$ffi->attach(fh_options_free => ['opaque'] => 'void');
 
 sub _ptr_buf { pack('Q', 0) }
 sub _size_buf { pack('Q', 0) }
@@ -184,26 +179,45 @@ sub read_bytes_from_out {
     return substr($tmp, 0, $n);
 }
 
-subtest 'ABI and engine identity verified; incompatible refused' => sub {
-    my $major = fh_abi_major();
-    my $minor = fh_abi_minor();
+my ($major, $minor);
+my $abi_matches = 0;
+subtest 'ABI identity verified; incompatible refused' => sub {
+    $major = fh_abi_major();
+    $minor = fh_abi_minor();
     is($major, $opt{expect_abi_major} + 0, 'ABI major matches expected');
     is($minor, $opt{expect_abi_minor} + 0, 'ABI minor matches expected');
     record_check(name => 'abi major', ok => ($major == $opt{expect_abi_major}) ? 1 : 0, got => $major, expected => $opt{expect_abi_major}+0);
     record_check(name => 'abi minor', ok => ($minor == $opt{expect_abi_minor}) ? 1 : 0, got => $minor, expected => $opt{expect_abi_minor}+0);
 
+    $abi_matches = $major == $opt{expect_abi_major}
+        && $minor == $opt{expect_abi_minor};
+    ok($abi_matches, 'candidate ABI is compatible') or diag("got abi=$major.$minor");
+    record_check(name => 'candidate ABI compatible', ok => $abi_matches ? 1 : 0, abi => "$major.$minor");
+};
+BAIL_OUT('candidate ABI does not match expected identity') unless $abi_matches;
+
+$ffi->attach(fh_engine_version => ['opaque','opaque'] => 'sint32'); # (const uint8_t **p, size_t *n)
+my $engine_matches = 0;
+my $ver;
+subtest 'engine identity verified; incompatible refused' => sub {
     my $pp = _ptr_buf(); my $np = _size_buf();
     my $rc = fh_engine_version(buf_ptr($pp), buf_ptr($np));
     is($rc, 0, 'fh_engine_version rc OK');
-    my $ver = read_bytes_from_out($pp, $np);
+    $ver = read_bytes_from_out($pp, $np);
     is($ver, $opt{expect_engine}, 'engine version matches expected');
-    record_check(name => 'engine version', ok => ($rc == 0 && ($ver||'') eq $opt{expect_engine}) ? 1 : 0, rc => $rc, got => $ver, expected => $opt{expect_engine});
+    $engine_matches = $rc == 0 && defined $ver && $ver eq $opt{expect_engine};
+    record_check(name => 'engine version', ok => $engine_matches ? 1 : 0, rc => $rc, got => $ver, expected => $opt{expect_engine});
 
-    # Incompatible candidate refusal is a contract check: any mismatch must be refused.
-    my $incompat = ($major != $opt{expect_abi_major} || $minor != $opt{expect_abi_minor} || $ver ne $opt{expect_engine});
-    ok(!$incompat, 'candidate is compatible with expected identity') or diag("got abi=$major.$minor engine=$ver");
-    record_check(name => 'candidate compatible', ok => !$incompat ? 1 : 0, abi => "$major.$minor", engine => $ver);
+    ok($engine_matches, 'candidate engine version is compatible') or diag("got engine=$ver");
+    record_check(name => 'candidate compatible', ok => $engine_matches ? 1 : 0, abi => "$major.$minor", engine => $ver);
 };
+BAIL_OUT('candidate engine version does not match expected identity') unless $engine_matches;
+
+$ffi->attach(fh_engine_new => ['opaque','opaque','opaque'] => 'sint32');
+$ffi->attach(fh_engine_free => ['opaque'] => 'void');
+$ffi->attach(fh_error_free  => ['opaque'] => 'void');
+$ffi->attach(fh_options_new => ['opaque'] => 'sint32');
+$ffi->attach(fh_options_free => ['opaque'] => 'void');
 
 # Loader/ABI refusal qualification (negative controls).
 subtest 'loader/ABI refusal controls' => sub {
@@ -213,13 +227,17 @@ subtest 'loader/ABI refusal controls' => sub {
     record_check(name => 'ambiguous refused before loader', ok => !$amb->{ok} ? 1 : 0, reason => $amb->{reason});
 
     # Attempting to discover a file that is not a regular fhcore-named library is refused.
-    my $tmpf = '/tmp/fhcore-not-a-lib.tmp.$$';
-    do { open my $fh, '>', $tmpf; print $fh 'x'; close $fh };
+    my ($fh, $tmpf) = tempfile(
+        'fhcore-not-a-lib-XXXXXXXX',
+        DIR => File::Spec->tmpdir,
+        UNLINK => 1,
+    );
+    print {$fh} 'x' or die "cannot write temporary control file $tmpf: $!";
+    close $fh or die "cannot close temporary control file $tmpf: $!";
     my $r2 = discover_candidate($tmpf);
     ok(!$r2->{ok}, 'non-matching filename refused');
     like($r2->{reason} || '', qr/not a recognized fhcore/, 'reason indicates filename pattern refusal');
     record_check(name => 'non-matching filename refused', ok => !$r2->{ok} ? 1 : 0, reason => $r2->{reason});
-    unlink $tmpf;
 };
 
 # Minimal lifecycle/cleanup smoke through accepted ABI (qualification, not full binding).
@@ -263,19 +281,32 @@ my $ran = Test::More->builder->current_test;
 ok($ran > 0, 'non-zero checks executed');
 record_check(name => 'non-zero checks executed', ok => ($ran > 0) ? 1 : 0, count => $ran);
 
+$qualification_completed = 1;
+
 END {
     if ($opt{receipt}) {
         my $builder = eval { Test::More->builder };
-        if ($builder) {
-            $receipt->{status} = $builder->is_passing ? 'PASS' : 'FAIL';
-            $receipt->{tests} = { ran => $builder->current_test, passing => $builder->is_passing ? 1 : 0 };
-        }
+        my $ran = $builder ? $builder->current_test : 0;
+        my $passing = $builder && $builder->is_passing ? 1 : 0;
+        my $completed = $qualification_completed && $ran > 0 && $passing;
+        $receipt->{status} = $completed ? 'PASS' : 'FAIL';
+        $receipt->{tests} = {
+            ran => $ran,
+            passing => $passing,
+            completed => $qualification_completed ? 1 : 0,
+        };
+        my $write_error;
         eval {
             open my $rfh, '>:raw', $opt{receipt} or die "cannot write receipt $opt{receipt}: $!";
-            print $rfh JSON::PP->new->canonical->pretty->encode($receipt);
-            close $rfh;
-        };
-        warn "receipt write failed: $@" if $@;
+            print {$rfh} JSON::PP->new->canonical->pretty->encode($receipt)
+                or die "cannot write receipt $opt{receipt}: $!";
+            close $rfh or die "cannot close receipt $opt{receipt}: $!";
+            1;
+        } or $write_error = $@ || "unknown receipt write error";
+        if ($write_error) {
+            warn "receipt write failed: $write_error";
+            exit 1;
+        }
     }
 }
 
