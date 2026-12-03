@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/ffi_cargo_dist_qualification.pl'
+      - 't/qualification-controls.t'
       - 'fixtures/fhcore-cargo-dist/**'
       - 'docs/CARGO_DIST_FIXTURE_QUALIFICATION.md'
       - '.github/workflows/perl-cargo-dist-qualification.yml'
@@ -11,6 +12,7 @@ on:
     branches: [licensing-guidance-perl]
     paths:
       - 'scripts/ffi_cargo_dist_qualification.pl'
+      - 't/qualification-controls.t'
       - 'fixtures/fhcore-cargo-dist/**'
       - 'docs/CARGO_DIST_FIXTURE_QUALIFICATION.md'
       - '.github/workflows/perl-cargo-dist-qualification.yml'
@@ -62,7 +64,9 @@ jobs:
           cpanm --notest --local-lib-contained perl-local FFI::Platypus FFI::Build::MM FFI::Build::File::Cargo
 
       - name: Syntax check
-        run: perl -c scripts/ffi_cargo_dist_qualification.pl
+        run: |
+          perl -c scripts/ffi_cargo_dist_qualification.pl
+          prove -v t/qualification-controls.t
 
       - name: Run cargo dist fixture qualification
         env:

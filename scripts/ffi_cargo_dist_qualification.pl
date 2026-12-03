@@ -121,6 +121,7 @@ sub run_cmd {
     if ($pid == 0) {
         chdir $cwd or die "chdir $cwd: $!" if $cwd;
         %ENV = (%ENV, %$env);
+        delete $ENV{CARGO_TARGET_DIR} unless exists $env->{CARGO_TARGET_DIR};
         if ($log) {
             open STDOUT, '>:raw', $log or die "log $log: $!";
             open STDERR, '>&STDOUT' or die "dup: $!";
@@ -129,7 +130,8 @@ sub run_cmd {
         die "exec: $!";
     }
     waitpid($pid, 0);
-    my $code = $? == -1 ? -1 : ($? >> 8);
+    my $status = $?;
+    my $code = $status == -1 ? -1 : ($status & 127) ? 128 + ($status & 127) : ($status >> 8);
     return $code;
 }
 sub slurp { open my $fh, '<:raw', $_[0] or die "open $_[0]: $!"; local $/; my $s=<$fh>; close $fh; $s }
@@ -458,9 +460,22 @@ if (!$spec_v060 || !$spec_34) {
         $$ref = $dir if -d $dir;
     }
 }
-check(name => 'spec corpus v0.6.0 available', ok => ($spec_v060 && -d $spec_v060)?1:0, path=>$spec_v060);
-check(name => 'spec corpus 34bbe21a available', ok => ($spec_34 && -d $spec_34)?1:0, path=>$spec_34);
-$receipt->{spec_corpora} = { v060 => $spec_v060, '34bbe21a' => $spec_34 };
+my %verified_corpora;
+for my $pair (['v0.6.0', $spec_v060], ['34bbe21a', $spec_34]) {
+    my ($label, $dir) = @$pair;
+    die "spec corpus $label missing\n" unless $dir && -d $dir;
+    open my $git, '-|', 'git', '-C', $dir, 'rev-parse', 'HEAD' or die $!;
+    chomp(my $head = <$git> // '');
+    close $git or die "cannot inspect corpus HEAD\n";
+    open my $status, '-|', 'git', '-C', $dir, 'status', '--porcelain', '--untracked-files=all' or die $!;
+    my $dirty = do { local $/; <$status> };
+    close $status or die "cannot inspect corpus status\n";
+    die "spec corpus $label must be clean at $spec_pins{$label}\n"
+        unless $head eq $spec_pins{$label} && !length($dirty);
+    check(name => "spec corpus $label available", ok => 1, path => $dir, verified_commit => $head, clean => JSON::PP::true);
+    $verified_corpora{$label} = { path => $dir, commit => $head, clean => JSON::PP::true };
+}
+$receipt->{spec_corpora} = \%verified_corpora;
 
 # Do not set CARGO_TARGET_DIR: FFI::Build::File::Cargo copies from $CWD/target/release.
 # Fresh extraction has no inherited target; build stays inside workdir.
@@ -555,10 +570,13 @@ my $maj = Local::FHCoreCargoFixture::abi_major();
 my $min = Local::FHCoreCargoFixture::abi_minor();
 req_ok('abi major', defined($maj) && $maj == ($ENV{EXP_ABI_MAJOR}+0), "got $maj");
 req_ok('abi minor', defined($min) && $min == ($ENV{EXP_ABI_MINOR}+0), "got $min");
+BAIL_OUT('ABI mismatch before engine_version') unless defined($maj) && defined($min) && $maj == $ENV{EXP_ABI_MAJOR} && $min == $ENV{EXP_ABI_MINOR};
 
 my $v = Local::FHCoreCargoFixture::engine_version();
 req_ok('engine version rc', defined($v) && $v->{rc} == 0, "rc=" . ($v?$v->{rc}:'undef'));
 req_ok('engine version value', defined($v) && $v->{version} eq $ENV{EXP_ENGINE}, "got " . ($v?$v->{version}:'undef'));
+
+BAIL_OUT('engine mismatch before options_new') unless $v && $v->{rc} == 0 && $v->{version} eq $ENV{EXP_ENGINE};
 
 my $o = Local::FHCoreCargoFixture::options_new();
 req_ok('options_new rc', $o->{rc} == 0, "rc=$o->{rc}");
@@ -637,6 +655,9 @@ sub neg_check {
     make_path($d);
     system('cp','-R',$src_dir.'/.', $d) == 0 or die "copy failed";
     # remove one vendor crate
+    my $preflight_log = File::Spec->catfile($d, 'intact-vendor.log');
+    my $preflight = run_cmd(cmd=>['cargo','metadata','--offline','--locked','--format-version','1'], cwd=>File::Spec->catdir($d,'ffi'), env=>\%build_env, log=>$preflight_log);
+    check(name => "intact vendor resolves before mutation: $d", ok => $preflight == 0 ? 1 : 0, log=>$preflight_log);
     my $removed = 0;
     if (-d File::Spec->catdir($d,'ffi','vendor') && @vendor_crates) {
         my $victim = $vendor_crates[0];
@@ -645,8 +666,8 @@ sub neg_check {
     }
     my $log = File::Spec->catfile($neg_dir,'missing-vendor.log');
     my %env = (%build_env, CARGO_TARGET_DIR => File::Spec->catdir($neg_dir,'target-missing-vendor'));
-    my $rc = $removed ? run_cmd(cmd=>['cargo','build','--release','--manifest-path',File::Spec->catfile($d,'ffi','Cargo.toml'),'--offline'], cwd=>$d, env=>\%env, log=>$log) : 0;
-    neg_check(name => 'missing vendor input fails closed', ok => ($removed && $rc != 0) ? 1 : 0, rc=>$rc, removed=>$removed);
+    my $rc = $removed ? run_cmd(cmd=>['cargo','build','--release','--manifest-path',File::Spec->catfile($d,'ffi','Cargo.toml'),'--offline'], cwd=>File::Spec->catdir($d,'ffi'), env=>\%env, log=>$log) : 0;
+    neg_check(name => 'missing vendor input fails closed', ok => ($preflight == 0 && $removed && $rc != 0 && do { open my $f, '<', $log or die $!; local $/; my $t=<$f>; $t =~ /(?:no matching package named|failed to load source for dependency|failed to get .* as a dependency)/s }) ? 1 : 0, rc=>$rc, removed=>$removed);
 }
 
 # 10b. Corrupt vendor input
@@ -655,6 +676,9 @@ sub neg_check {
     remove_tree($d) if -d $d;
     make_path($d);
     system('cp','-R',$src_dir.'/.', $d) == 0 or die "copy failed";
+    my $preflight_log = File::Spec->catfile($d, 'intact-vendor.log');
+    my $preflight = run_cmd(cmd=>['cargo','metadata','--offline','--locked','--format-version','1'], cwd=>File::Spec->catdir($d,'ffi'), env=>\%build_env, log=>$preflight_log);
+    check(name => "intact vendor resolves before mutation: $d", ok => $preflight == 0 ? 1 : 0, log=>$preflight_log);
     my $corrupted = 0;
     if (-d File::Spec->catdir($d,'ffi','vendor') && @vendor_crates) {
         my $victim = $vendor_crates[0];
@@ -672,8 +696,8 @@ sub neg_check {
     }
     my $log = File::Spec->catfile($neg_dir,'corrupt-vendor.log');
     my %env = (%build_env, CARGO_TARGET_DIR => File::Spec->catdir($neg_dir,'target-corrupt-vendor'));
-    my $rc = $corrupted ? run_cmd(cmd=>['cargo','build','--release','--manifest-path',File::Spec->catfile($d,'ffi','Cargo.toml'),'--offline'], cwd=>$d, env=>\%env, log=>$log) : 0;
-    neg_check(name => 'corrupt vendor input detected or build fails', ok => ($corrupted && $rc != 0) ? 1 : 0, rc=>$rc, corrupted=>$corrupted);
+    my $rc = $corrupted ? run_cmd(cmd=>['cargo','build','--release','--manifest-path',File::Spec->catfile($d,'ffi','Cargo.toml'),'--offline'], cwd=>File::Spec->catdir($d,'ffi'), env=>\%env, log=>$log) : 0;
+    neg_check(name => 'corrupt vendor input detected or build fails', ok => ($preflight == 0 && $corrupted && $rc != 0 && do { open my $f, '<', $log or die $!; local $/; my $t=<$f>; $t =~ /(?:checksum|\.cargo-checksum)/ }) ? 1 : 0, rc=>$rc, corrupted=>$corrupted);
 }
 
 # 10c. Wrong ABI/engine expected - installed loader test must fail
@@ -681,7 +705,7 @@ sub neg_check {
     my $td = File::Spec->catdir($neg_dir, 'wrong-abi');
     make_path($td);
     my $ts = File::Spec->catfile($td,'test.pl');
-    write_file($ts, "use strict; use warnings; use Test::More; use Local::FHCoreCargoFixture; is(Local::FHCoreCargoFixture::abi_major(), 999, 'wrong'); done_testing();\n");
+    write_file($ts, $test_code);
     my %env = (%test_env, EXP_ABI_MAJOR => 999);
     my $log = File::Spec->catfile($neg_dir,'wrong-abi.log');
     my $rc = run_cmd(cmd=>[$opt{perl},$ts], cwd=>$td, env=>\%env, log=>$log);
@@ -691,8 +715,8 @@ sub neg_check {
     my $td = File::Spec->catdir($neg_dir, 'wrong-engine');
     make_path($td);
     my $ts = File::Spec->catfile($td,'test.pl');
-    write_file($ts, "use strict; use warnings; use Test::More; use Local::FHCoreCargoFixture; my \$v=Local::FHCoreCargoFixture::engine_version(); is(\$v->{version}, '9.9.9-wrong', 'wrong'); done_testing();\n");
-    my %env = (%test_env);
+    write_file($ts, $test_code);
+    my %env = (%test_env, EXP_ENGINE => '9.9.9-wrong');
     my $log = File::Spec->catfile($neg_dir,'wrong-engine.log');
     my $rc = run_cmd(cmd=>[$opt{perl},$ts], cwd=>$td, env=>\%env, log=>$log);
     neg_check(name => 'wrong engine expected fails', ok => ($rc != 0 ? 1 : 0), rc=>$rc);
@@ -703,11 +727,14 @@ sub neg_check {
     my $td = File::Spec->catdir($neg_dir, 'missing-lib');
     make_path($td);
     my $ts = File::Spec->catfile($td,'test.pl');
-    write_file($ts, "use strict; use warnings; use Test::More; my \$ok = eval { require Local::FHCoreCargoFixture; 1 }; ok(!\$ok, 'module not loadable without installed bundle'); done_testing();\n");
-    my %env = (PERL5LIB => join(':', grep { $_ } ($deps_arch, $deps_perl5lib))); # no installed lib, no system fallback
+    my $copy = File::Spec->catdir($td, 'installed');
+    system('cp', '-R', $inst_lib, $copy) == 0 or die "copy installed tree failed";
+    find(sub { unlink $File::Find::name or die $! if -f $_ && /\.(so|dylib|bundle|dll)$/ }, $copy);
+    write_file($ts, "use strict; use warnings; use Local::FHCoreCargoFixture;\n");
+    my %env = (PERL5LIB => join(':', File::Spec->catdir($copy,'lib','perl5',$Config{archname}), File::Spec->catdir($copy,'lib','perl5'), $deps_arch, $deps_perl5lib));
     my $log = File::Spec->catfile($neg_dir,'missing-lib.log');
     my $rc = run_cmd(cmd=>[$opt{perl},$ts], cwd=>$td, env=>\%env, log=>$log);
-    neg_check(name => 'missing installed library fails closed (no system fallback)', ok => ($rc == 0 ? 1 : 0), rc=>$rc, note=>'test passes when module is not loadable without installed bundle');
+    neg_check(name => 'missing installed library fails closed (no system fallback)', ok => ($rc != 0 && do { open my $f, '<', $log or die $!; local $/; my $t=<$f>; $t !~ /Can't locate Local\/FHCoreCargoFixture.pm/ && $t =~ /(?:bundle|dynamic|shared|library)/i } ? 1 : 0), rc=>$rc, note=>'module remains installed; only native libraries removed' );
 }
 
 # --- 11. Finalize ---
