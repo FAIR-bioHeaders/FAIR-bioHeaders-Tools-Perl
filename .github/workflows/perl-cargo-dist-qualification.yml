@@ -1,0 +1,90 @@
+name: Perl cargo dist qualification (bounded)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ffi_cargo_dist_qualification.pl'
+      - 't/qualification-controls.t'
+      - 'fixtures/fhcore-cargo-dist/**'
+      - 'docs/CARGO_DIST_FIXTURE_QUALIFICATION.md'
+      - '.github/workflows/perl-cargo-dist-qualification.yml'
+  push:
+    branches: [licensing-guidance-perl]
+    paths:
+      - 'scripts/ffi_cargo_dist_qualification.pl'
+      - 't/qualification-controls.t'
+      - 'fixtures/fhcore-cargo-dist/**'
+      - 'docs/CARGO_DIST_FIXTURE_QUALIFICATION.md'
+      - '.github/workflows/perl-cargo-dist-qualification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-dist-qualification:
+    name: Cargo dist fixture qualification (linux-x86_64)
+    runs-on: ubuntu-24.04
+    env:
+      TOOLS_COMMIT: 8156dde789668648e0731381b5b9ccef7277ecfa
+      EXPECT_ABI_MAJOR: "0"
+      EXPECT_ABI_MINOR: "3"
+      EXPECT_ENGINE: "0.3.0"
+    steps:
+      - name: Checkout Perl repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout pinned Tools source (identity/provenance only; script also stages exact files)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: 8156dde789668648e0731381b5b9ccef7277ecfa
+          path: tools-src
+
+      - name: Checkout pinned specification corpora (for upstream capi tests during cargo build)
+        run: |
+          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b"; do
+            set -- $pin
+            dir="$GITHUB_WORKSPACE/spec-$1"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2"
+            git -C "$dir" checkout -q FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$2"
+          done
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, immutable SHA
+        with:
+          toolchain: 1.100.0
+
+      - name: Install Perl build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpanminus libffi-dev jq
+          cpanm --notest --local-lib-contained perl-local FFI::Platypus FFI::Build::MM FFI::Build::File::Cargo
+
+      - name: Syntax check
+        run: |
+          perl -c scripts/ffi_cargo_dist_qualification.pl
+          prove -v t/qualification-controls.t
+
+      - name: Run cargo dist fixture qualification
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          perl scripts/ffi_cargo_dist_qualification.pl \
+            --tools-repo "$PWD/tools-src" \
+            --tools-commit "$TOOLS_COMMIT" \
+            --expect-abi-major "$EXPECT_ABI_MAJOR" \
+            --expect-abi-minor "$EXPECT_ABI_MINOR" \
+            --expect-engine "$EXPECT_ENGINE" \
+            --spec-v060 "$GITHUB_WORKSPACE/spec-v0.6.0" \
+            --spec-34bbe21a "$GITHUB_WORKSPACE/spec-34bbe21a" \
+            --cpanm "$(which cpanm)" \
+            --workdir "$RUNNER_TEMP/cargo-dist-qual" \
+            --receipt "$RUNNER_TEMP/cargo-dist-qual-receipt.json"
+
+      - name: Assert receipt PASS
+        run: |
+          jq -e '.status=="PASS"' "$RUNNER_TEMP/cargo-dist-qual-receipt.json"
+          jq -e 'all(.checks[]; .ok==true)' "$RUNNER_TEMP/cargo-dist-qual-receipt.json"
