@@ -172,9 +172,10 @@ Unmeasured targets remain **PROPOSED/NOT_RUN**: linux x86_64 glibc, linux aarch6
 
 ## 7. CI reconciliation (explicit)
 
-- **Previous state:** no CI workflows configured on default branch; check collection empty. An empty check collection is **not** a green gate and **not** an automatic N/A.
-- **Bounded native check added in this PR:** `.github/workflows/perl-qualification.yml` runs on ubuntu-24.04, builds the exact pinned Tools C ABI source (`831eaf700f4018d4a6fe38ed58e0971a22acf4f6`, ABI 0.3 / engine 0.2.0), runs Perl syntax checks, runs loader qualification, and runs fail-closed negative controls. It is a bounded loader-qualification check only.
-- **Remaining gates / not covered by this workflow:** full offline vendored Cargo build inside Perl dist install flow; clean installed-distribution acceptance across promised matrix; other OS/CPU/libc/Perl-version/IV-width/threading targets; release-built engine 0.3.x artifacts; CPAN packaging/release gates; G1/exact-ABI production-binding gate. Missing/unexecuted gates remain NOT_RUN/BLOCKED, not pass.
+- **Previous state (before PR #15):** no CI workflows configured on default branch; check collection empty. An empty check collection is **not** a green gate and **not** an automatic N/A.
+- **Bounded loader-qualification check (PR #15, merged):** `.github/workflows/perl-qualification.yml` runs on ubuntu-24.04, builds the exact pinned Tools C ABI source (`831eaf700f4018d4a6fe38ed58e0971a22acf4f6`, ABI 0.3 / engine 0.2.0), runs Perl syntax checks, runs loader qualification, and runs fail-closed negative controls. It is a bounded loader-qualification check only.
+- **Bounded cargo dist fixture qualification (this PR, #2 follow-up):** `.github/workflows/perl-cargo-dist-qualification.yml` exercises the disposable `FFI::Build::File::Cargo` dist-fixture qualification on an explicit pinned identity (Tools `8156dde789668648e0731381b5b9ccef7277ecfa`, ABI 0.3 / engine 0.3.0). It is a bounded packaging qualification check only; not production module acceptance, not G1 completion, not CPAN acceptance.
+- **Remaining gates / not covered by bounded CI:** full production-binding acceptance across promised matrix with exact compatible ABI artifact; clean installed-distribution acceptance across other OS/CPU/libc/Perl-version/IV-width/threading targets; release-built engine artifacts matching production binding identity; OS-level network denial for stronger isolation claims; CPAN packaging/release gates; G1/exact-ABI production-binding gate. Missing/unexecuted gates remain NOT_RUN/BLOCKED, not pass.
 
 ## 8. CPAN #4 handoff
 
