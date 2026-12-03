@@ -47,7 +47,10 @@ This is **not** a production module, not a CPAN namespace claim, not G1 completi
 
 Qualification script requires exact named checks; missing, duplicate, or not-ok required checks fail. TAP skip/todo is rejected in the installed loader test. Negative controls must fail closed.
 
-## Observed run (2026-12-02, local)
+## Historical run (2026-12-02, local)
+
+This receipt predates the PR review corrections below. Its PASS records the old
+harness result and does not qualify the corrected controls.
 
 - Status: **PASS** (43/43 checks ok, 36/36 required checks satisfied)
 - Identity: Tools `8156dde789668648e0731381b5b9ccef7277ecfa`, ABI 0.3, engine 0.3.0
@@ -55,6 +58,23 @@ Qualification script requires exact named checks; missing, duplicate, or not-ok 
 - Isolation: fresh extraction, isolated CARGO_HOME, no inherited Cargo target/cache, `CARGO_NET_OFFLINE=true`+`net.offline=true` for build; OS-level network denial NOT_RUN
 - Vendored crates: 209; dist tarball sha256 `1a8aecc72247846e309282473f03d8ff7fd5a030a7905d7dd4daf4df443b56be`
 - Installed lib sha256 `7f766544e7661fc5b5af6ff456f10f2fbf224d53378c48498f3d35fcc9cc727c` (10773984 bytes)
+
+## Review corrections (2026-12-03)
+
+The fixture explicitly selects `ffi/Cargo.toml` through its `.fbx` build control.
+The runner clears inherited `CARGO_TARGET_DIR` unless a control supplies one and
+reports signal termination as failure. Both supplied and cached specification
+corpora must have the exact pinned HEAD and clean tracked/untracked content;
+the receipt records the verified identities.
+
+Installed tests stop before further native operations on ABI or engine mismatch.
+Vendor controls run from the directory containing Cargo's source replacement
+configuration, first resolve intact inputs, then require a missing-dependency or
+checksum diagnostic after mutation. The missing-library control keeps the Perl
+module installed and removes only its native libraries. Eleven native regression
+assertions cover runner isolation, signal status, mismatch call ordering and typed JSON success/failure values.
+Current CI evidence belongs to the reviewed PR head; the historical receipt above
+is preserved without relabelling its result.
 
 ## Evidence
 

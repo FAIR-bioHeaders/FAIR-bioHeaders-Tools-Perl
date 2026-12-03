@@ -102,6 +102,7 @@ my $receipt = {
 sub note { push @{$receipt->{notes}}, $_[0]; warn "[note] $_[0]\n"; }
 sub check {
     my (%c) = @_;
+    $c{ok} = $c{ok} ? JSON::PP::true : JSON::PP::false;
     push @{$receipt->{checks}}, \%c;
     if ($c{ok}) { warn "[ok] $c{name}\n" } else { warn "[FAIL] $c{name}" . ($c{detail} ? ": $c{detail}" : "") . "\n" }
     return $c{ok};

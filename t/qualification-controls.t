@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use JSON::PP;
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use Cwd qw(abs_path);
@@ -32,4 +33,12 @@ for my $case ([999,'0.3.0','ABI mismatch'], [0,'wrong','engine mismatch']) {
  open my $lf,'<',$log or die $!; my $text=do{local $/;<$lf>};
  isnt($rc,0,"$case->[2] fails"); like($text,qr/\Q$case->[2]\E/, 'explicit mismatch bailout'); unlike($text,qr/UNSAFE/,'no subsequent native operation');
 }
+my $receipt = { checks => [] };
+my ($checker) = $source =~ /(sub check \{.*?\n\})/s;
+eval $checker; die $@ if $@;
+check(name=>'positive',ok=>1);
+check(name=>'negative',ok=>0);
+my $decoded = decode_json(encode_json($receipt));
+ok(JSON::PP::is_bool($decoded->{checks}[0]{ok}) && $decoded->{checks}[0]{ok}, 'success encodes as JSON true');
+ok(JSON::PP::is_bool($decoded->{checks}[1]{ok}) && !$decoded->{checks}[1]{ok}, 'failure encodes as JSON false');
 done_testing;
