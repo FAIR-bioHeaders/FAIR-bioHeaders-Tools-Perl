@@ -1,0 +1,38 @@
+name: Perl documentation check
+
+# Narrow native (Perl-only) coverage for documentation-only changes.
+# Runs the repository documentation guard; no Python and no network.
+
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 't/documentation.t'
+      - '.github/workflows/perl-docs-check.yml'
+  push:
+    branches: [licensing-guidance-perl]
+    paths:
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 't/documentation.t'
+      - '.github/workflows/perl-docs-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  documentation:
+    name: Documentation links, claims and Markdown
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Syntax check
+        run: perl -c t/documentation.t
+      - name: Documentation guard
+        run: prove -v t/documentation.t
