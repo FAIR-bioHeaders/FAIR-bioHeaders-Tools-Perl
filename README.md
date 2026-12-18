@@ -102,7 +102,7 @@ commands and pinned Tools commits.
 Owning work: [Perl #1](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1)
 (binding), [#2](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/2)
 (packaging), [#4](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/4)
-(CPAN/release), tracked on [Project 14](https://github.com/orgs/FAIR-bioHeaders/projects/14).
+(CPAN/release), tracked on Project 14 (private board).
 Next steps are the G1/exact-ABI gate disposition, a production module scaffold,
 installed-package acceptance across a promised matrix, then CPAN packaging.
 No CPAN submission or publication is authorized by this repository.
