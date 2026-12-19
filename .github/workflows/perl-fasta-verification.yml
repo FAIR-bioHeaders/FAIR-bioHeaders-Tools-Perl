@@ -1,0 +1,80 @@
+name: Perl FASTA verification (bounded)
+
+# Native (Perl + Rust) acceptance probe for the shared C ABI. It builds the
+# exact core-v0.6.0 source (ABI 0.6 / engine 0.6.0), reusing the accepted
+# ABI 0.6 Linux x86_64 qualification identity, then runs Perl-native checks.
+# No Python. Not a production binding, release or support claim.
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ffi_fasta_verification.pl'
+      - 't/fasta-verification-controls.t'
+      - '.github/workflows/perl-fasta-verification.yml'
+  push:
+    branches: [licensing-guidance-perl]
+    paths:
+      - 'scripts/ffi_fasta_verification.pl'
+      - 't/fasta-verification-controls.t'
+      - '.github/workflows/perl-fasta-verification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fasta-verification:
+    name: FASTA verification through the C ABI (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TOOLS_COMMIT: b1f1468eee8a6594a2d699137780fcca90faa74a
+      EXPECT_ABI_MAJOR: "0"
+      EXPECT_ABI_MINOR: "6"
+      EXPECT_ENGINE: "0.6.0"
+    steps:
+      - name: Checkout Perl repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout pinned Tools source (core-v0.6.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: b1f1468eee8a6594a2d699137780fcca90faa74a
+          path: tools-src
+
+      - name: Verify pinned Tools identity
+        run: test "$(git -C tools-src rev-parse HEAD)" = "$TOOLS_COMMIT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, immutable SHA
+        with:
+          toolchain: 1.100.0
+
+      - name: Install Perl FFI::Platypus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpanminus libffi-dev
+          cpanm --notest --local-lib-contained perl-local FFI::Platypus
+
+      - name: Build exact libfhcore (ABI 0.6)
+        working-directory: tools-src
+        run: |
+          cargo build -p fair-bioheaders-tools-capi --lib
+          test -f target/debug/libfhcore.so
+
+      - name: Syntax checks
+        run: |
+          perl -c scripts/ffi_fasta_verification.pl
+          perl -c t/fasta-verification-controls.t
+
+      - name: FASTA verification and refusal controls
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+          FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
+          FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_EXPECT_ABI_MAJOR: "0"
+          FHCORE_EXPECT_ABI_MINOR: "6"
+          FHCORE_EXPECT_ENGINE: "0.6.0"
+          FHCORE_REQUIRE_FASTA_VERIFICATION: "1"
+        run: prove -v t/fasta-verification-controls.t

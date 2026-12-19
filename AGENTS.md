@@ -65,7 +65,7 @@ Future agents must identify and justify any proposed unrelated-language runtime
 dependency before introducing it, and record the justification in the relevant
 issue/PR.
 
-**Current observation (verify live):** two bounded GitHub Actions workflows use
+**Current observation (verify live):** three bounded GitHub Actions workflows use
 Perl plus the Rust toolchain, and no repository build, test or CI path invokes
 Python. The checked-in `.agent` skill helpers include Python API scripts for
 agent tooling; they are not repository build/test infrastructure and are not run
@@ -91,11 +91,13 @@ Accepted direction for the binding (details in [`docs/PACKAGING_PREPARATION.md`]
 - **XS fallback:** only if an executed FFI failure demonstrates the need and an
   explicit design disposition is recorded. XS is not a speculative fallback.
 
-The qualification workflows pin historical engine identities: `831eaf7`
-(ABI 0.3, engine 0.2.0) for the loader check and `8156dde` (ABI 0.3, engine
-0.3.0) for the Cargo-dist fixture. Current engine releases are newer. A receipt
-belongs to the identity it measured; do not silently reuse it. The G1/exact-ABI
-production gate is separate from these bounded checks.
+The qualification workflows pin explicit engine identities: `831eaf7`
+(ABI 0.3, engine 0.2.0) for the loader check, `8156dde` (ABI 0.3, engine
+0.3.0) for the Cargo-dist fixture and `core-v0.6.0` `b1f1468` (ABI 0.6, engine
+0.6.0) for FASTA verification. ABI 0.6 is the accepted shared Linux x86_64
+qualification identity; the others are historical. Current engine releases are
+newer. A receipt belongs to the identity it measured; do not silently reuse it.
+The G1/exact-ABI production gate is separate from these bounded checks.
 
 ## Schema authority and version selection
 
@@ -231,9 +233,11 @@ pre-existing or infrastructure-only without evidence.
 
 - Use native Perl and Rust tooling. No Python infrastructure.
 - The bounded checks are `perl -c` on the scripts, `prove` on
-  `t/qualification-controls.t` and `t/documentation.t`, the loader qualification,
-  its fail-closed negative controls, and the Cargo-dist fixture qualification.
-  Read the workflows for exact pinned identities and environments.
+  `t/qualification-controls.t`, `t/documentation.t` and
+  `t/fasta-verification-controls.t`, the loader qualification, its fail-closed
+  negative controls, the Cargo-dist fixture qualification and the FASTA
+  verification probe (`scripts/ffi_fasta_verification.pl`). Read the workflows
+  for exact pinned identities and environments.
 - Record the measured environment (`perl -V`, OS/CPU/libc, Rust/cargo versions,
   target triple, artifact hash) with any result. Do not generalize one platform's
   pass to another.
