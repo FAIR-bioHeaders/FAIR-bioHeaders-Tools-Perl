@@ -296,6 +296,13 @@ sub to_octets {
     return $copy;
 }
 
+# A stream-control step is accepted only on a successful rc, a real
+# handle/result and no error handle.
+sub stream_step_ok {
+    my ($rc, $valid, $err) = @_;
+    return ($rc == 0 && $valid && !$err) ? 1 : 0;
+}
+
 sub verify_bytes {
     my ($eng, $op, $c, $data) = @_;
     my $octets = to_octets($data);
@@ -472,7 +479,7 @@ subtest 'streaming FASTA matches one-shot' => sub {
         my $code = $err ? fh_error_code($err) : undef;
         fh_error_free($err) if $err;
         $errp = ptr_buf();
-        my $ok = $rc == 0 && $valid && !$err;
+        my $ok = stream_step_ok($rc, $valid, $err);
         ok($ok, "streaming $name succeeds") or diag("rc=$rc; error code=" . ($code // 'none'));
         record_check(name => "streaming: $name succeeds", ok => $ok ? 1 : 0,
             rc => $rc, error_code => $code);

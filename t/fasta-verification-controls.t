@@ -12,6 +12,14 @@ use Digest::SHA qw(sha256_hex);
 
 my $script = 'scripts/ffi_fasta_verification.pl';
 my $perl = $^X;
+open my $probe_fh, '<', $script or die "open $script: $!";
+my $probe_source = do { local $/; <$probe_fh> };
+close $probe_fh;
+my ($stream_step_sub) = $probe_source =~ /(sub stream_step_ok \{.*?\n\})/s;
+die 'stream_step_ok not found' unless $stream_step_sub;
+eval $stream_step_sub;
+die $@ if $@;
+
 my @identity = (
     '--expect-abi-major', defined $ENV{FHCORE_EXPECT_ABI_MAJOR} ? $ENV{FHCORE_EXPECT_ABI_MAJOR} : 0,
     '--expect-abi-minor', defined $ENV{FHCORE_EXPECT_ABI_MINOR} ? $ENV{FHCORE_EXPECT_ABI_MINOR} : 6,
@@ -60,6 +68,15 @@ sub is_exit_nonzero {
     is($st->{kind}, 'exit', "$label: normal exit status");
     isnt($st->{code}, 0, "$label: nonzero exit");
 }
+
+# Stream-control controls: a failed step or a missing handle cannot be accepted.
+ok(stream_step_ok(0, 1, 0), 'successful stream step is accepted');
+ok(!stream_step_ok(1, 1, 0), 'failed construction/feed/finish rc is rejected');
+ok(!stream_step_ok(0, 0, 0), 'missing stream handle or result is rejected');
+ok(!stream_step_ok(0, 1, 1), 'error handle is rejected');
+like($probe_source, qr/'streaming: new succeeds'/, 'stream construction is a required check');
+like($probe_source, qr/'streaming: feed succeeds'/, 'stream feed is a required check');
+like($probe_source, qr/'streaming: finish succeeds'/, 'stream completion is a required check');
 
 # Status-classification controls: crashes and wait errors cannot look like success.
 is(status_label(classify_wait_status(0)), 'exit:0', 'success status is exit 0');
