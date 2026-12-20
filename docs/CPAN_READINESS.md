@@ -16,7 +16,7 @@ and [`PLANNING_DOCS.md`](PLANNING_DOCS.md).
 | Production Perl module and POD | **Not present.** No `lib/`, no `Makefile.PL`/`Build.PL`, no `META.json`. | #1 |
 | Distribution name and CPAN namespace | **Unresolved.** Do not invent one. | #4 + maintainers |
 | PAUSE account, permissions and ownership | **Human-controlled.** No account creation or claim here. | Maintainers |
-| Installed-package acceptance across the promised matrix | **Partial.** Disposable module behavior was exercised with a staged library. Distribution-owned native install and rollback evidence remains pending corrected qualification; no production package exists. | #2, #24 |
+| Installed-package acceptance across the promised matrix | **Partial.** Open PR #24 at `8ddf6e4` (CI green, not merged) exercises install-managed native placement, per-step gating, upgrade, rollback, corruption and refusal in a disposable distribution. No production package exists. | #2, #24 |
 | Offline/restricted-network install evidence | **Partial.** Vendored Cargo build is the accepted direction; OS-level network denial is NOT_RUN. | #2, #210 |
 | Checksums, provenance and rollback owner for a release | **Not defined** for a real release. | #4 |
 | Licence and third-party notices in the distribution | **Prepared.** MPL-2.0 `LICENSE`; third-party inputs are fetched, not distributed here. | #4 |
@@ -64,7 +64,7 @@ Already qualified or specified:
 
 - `cargo build --locked` from the pinned engine commit (the Linux qualification job).
 - Cargo-offline build with vendored inputs in the Cargo-dist fixture; isolated `CARGO_HOME` and `CARGO_TARGET_DIR`.
-- The disposable harness exercised exact-path discovery, ABI handshake and missing/corrupt-library refusal with a staged native library. Install-managed library placement and rollback are pending corrected #24 evidence; production installation remains **NOT_RUN**.
+- The disposable harness at open PR #24 `8ddf6e4` (CI green, not merged) exercised exact-path discovery, ABI handshake, missing/corrupt-library refusal, install-managed library placement, separate configure/build/install gating, upgrade and rollback. Production installation remains **NOT_RUN**.
 - `MANIFEST`/`make disttest` and `cpanm` install of the real distribution: **NOT_RUN** (no release distribution).
 
 Still missing for a real CPAN candidate: `make disttest`, `cpanm --installdeps` / offline install of the release tarball, `META` validation, POD coverage, and a reproducible tarball digest.
