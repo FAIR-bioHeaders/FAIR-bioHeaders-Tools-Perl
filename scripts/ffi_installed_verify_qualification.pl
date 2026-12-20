@@ -199,10 +199,10 @@ $receipt->{fixture} = { path => $opt{fixture}, sha256 => $fixture_sha, size => l
 my $abi = "$opt{expect_abi_major}.$opt{expect_abi_minor}";
 my $tmp = tempdir('perl-installed-verify-XXXXXXXX', DIR => File::Spec->tmpdir, CLEANUP => !$opt{keep});
 my $base = File::Spec->catdir($tmp, 'install-base');
-my $share = File::Spec->catdir($base, 'share');
+my $share = File::Spec->catdir($base, 'lib', 'perl5', 'auto', 'share', 'dist', 'Local-FHCoreInstalled');
 my $dist = File::Spec->catdir($tmp, 'dist');
 my $elsewhere = File::Spec->catdir($tmp, 'elsewhere');
-make_path($share, $dist, $elsewhere);
+make_path($dist, $elsewhere);
 
 my $lib_ext = $cand->{basename} =~ /\.(dylib|so|dll)/ ? $1 : 'so';
 my $installed_lib = File::Spec->catfile($share, "libfhcore.$lib_ext");
@@ -321,6 +321,10 @@ WriteMakefile(
     NAME         => 'Local::FHCoreInstalled',
     VERSION_FROM => 'lib/Local/FHCoreInstalled.pm',
     PREREQ_PM    => { 'FFI::Platypus' => '2.00' },
+    PM           => {
+        'lib/Local/FHCoreInstalled.pm' => '$(INST_LIB)/Local/FHCoreInstalled.pm',
+        'vendor/__NATIVE__' => '$(INST_LIB)/auto/share/dist/Local-FHCoreInstalled/__NATIVE__',
+    },
 );
 MPL
 
@@ -367,14 +371,26 @@ sub install_version {
     $module =~ s/__ABI__/$abi/g;
     $module =~ s/__ENGINE__/$opt{expect_engine}/g;
     write_file(File::Spec->catfile($module_dir, 'FHCoreInstalled.pm'), $module);
-    write_file(File::Spec->catfile($dist, 'Makefile.PL'), $MAKEFILE_PL);
+    my $native = "libfhcore.$lib_ext";
+    make_path(File::Spec->catdir($dist, 'vendor'));
+    write_file(File::Spec->catfile($dist, 'vendor', $native), slurp_raw($cand->{path}));
+    my $configure = $MAKEFILE_PL;
+    $configure =~ s/__NATIVE__/$native/g;
+    write_file(File::Spec->catfile($dist, 'Makefile.PL'), $configure);
+    # Require a new copy from make install, never the preceding install's file.
+    unlink($installed_lib) or die "unlink $installed_lib: $!" if -e $installed_lib;
     my $cwd = getcwd();
     chdir $dist or die "chdir $dist: $!";
-    my ($cfg) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$base");
-    my ($mk) = run_cmd('make');
-    my ($ins, $ins_out) = run_cmd('make', 'install');
+    for my $step (['configure', $^X, 'Makefile.PL', "INSTALL_BASE=$base"],
+                  ['build', 'make'], ['install', 'make', 'install']) {
+        my ($name, @cmd) = @$step;
+        my ($st, $out) = run_cmd(@cmd);
+        die "distribution $version $name failed (" . status_label($st) . "): $out\n"
+            unless $st->{kind} eq 'exit' && $st->{code} == 0;
+    }
     chdir $cwd or die "chdir $cwd: $!";
-    return ($cfg, $mk, $ins, $ins_out);
+    die "distribution $version did not install the expected library at $installed_lib\n"
+        unless -f $installed_lib && sha256_file($installed_lib) eq $cand->{sha256};
 }
 
 sub run_installed {
@@ -391,11 +407,9 @@ sub run_installed {
     return ($st, $out, $parsed);
 }
 
-my ($cfg, $mk, $ins, $ins_out) = install_version('1.0');
-ok($ins->{kind} eq 'exit' && $ins->{code} == 0, 'disposable distribution installed')
-    or diag($ins_out);
-record_check(name => 'distribution installed', ok => ($ins->{kind} eq 'exit' && $ins->{code} == 0) ? 1 : 0, status => status_label($ins));
-write_file($installed_lib, slurp_raw($cand->{path})) if !-e $installed_lib;
+install_version('1.0');
+pass('disposable distribution installed expected native library');
+record_check(name => 'distribution installed', ok => 1, library_sha256 => $cand->{sha256});
 
 # Snapshot the v1 install for rollback.
 my $snapshot = File::Spec->catfile($tmp, 'v1-snapshot.tar');
@@ -448,13 +462,14 @@ ok($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engin
 record_check(name => 'installed wrong engine refused', ok => ($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/) ? 1 : 0, error => $ev->{error});
 
 # Reinstall v2, then roll back to the saved v1 tree.
-my ($c2, $m2, $i2) = install_version('2.0');
+install_version('2.0');
 $cwd = getcwd();
 chdir $elsewhere or die "chdir: $!";
 local $ENV{PERL5LIB} = join($Config{path_sep} || ':', $perl_lib, grep { length } $ORIG_PERL5LIB);
 my ($ver_st, $ver_out) = run_cmd($^X, '-MLocal::FHCoreInstalled', '-e', 'print $Local::FHCoreInstalled::VERSION');
 chdir $cwd or die "chdir: $!";
-ok($ver_out eq '2.0', 'v2 installed') or diag("got $ver_out");
+BAIL_OUT("v2 install check failed: $ver_out") unless $ver_st->{kind} eq 'exit' && $ver_st->{code} == 0 && $ver_out eq '2.0';
+pass('v2 installed');
 
 remove_tree($base);
 make_path($base);
