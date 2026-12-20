@@ -55,6 +55,15 @@ for my $k (qw(lib fixture expect_abi_major expect_abi_minor expect_engine)) {
 my @REQUIRED_CHECKS = (
     'discover intended candidate',
     'distribution installed',
+    'distribution 1.0 configure succeeded',
+    'distribution 1.0 build succeeded',
+    'distribution 1.0 install succeeded',
+    'distribution 2.0 configure succeeded',
+    'distribution 2.0 build succeeded',
+    'distribution 2.0 install succeeded',
+    'injected configure failure detected',
+    'injected build failure detected',
+    'upgrade replaced installed module',
     'installed module loads outside checkout',
     'installed ABI/engine identity',
     'installed bundle identity recorded',
@@ -200,15 +209,12 @@ my $abi = "$opt{expect_abi_major}.$opt{expect_abi_minor}";
 my $tmp = tempdir('perl-installed-verify-XXXXXXXX', DIR => File::Spec->tmpdir, CLEANUP => !$opt{keep});
 my $base = File::Spec->catdir($tmp, 'install-base');
 my $share = File::Spec->catdir($base, 'lib', 'perl5', 'auto', 'share', 'dist', 'Local-FHCoreInstalled');
-my $dist = File::Spec->catdir($tmp, 'dist');
 my $elsewhere = File::Spec->catdir($tmp, 'elsewhere');
-make_path($dist, $elsewhere);
+make_path($elsewhere);
 
 my $lib_ext = $cand->{basename} =~ /\.(dylib|so|dll)/ ? $1 : 'so';
 my $installed_lib = File::Spec->catfile($share, "libfhcore.$lib_ext");
 my $perl_lib = File::Spec->catdir($base, 'lib', 'perl5');
-my $module_dir = File::Spec->catdir($dist, 'lib', 'Local');
-make_path($module_dir);
 
 my $MODULE = <<'PM';
 package Local::FHCoreInstalled;
@@ -365,32 +371,61 @@ IT
 
 sub install_version {
     my ($version) = @_;
+    # A clean build environment per version: no Makefile, blib or object
+    # files from a preceding install can satisfy a later step.
+    my $vdist = File::Spec->catdir($tmp, "dist-$version");
+    my $vmodule_dir = File::Spec->catdir($vdist, 'lib', 'Local');
+    make_path($vmodule_dir);
     my $module = $MODULE;
     $module =~ s/__VERSION__/$version/g;
     $module =~ s/__LIB__/$installed_lib/g;
     $module =~ s/__ABI__/$abi/g;
     $module =~ s/__ENGINE__/$opt{expect_engine}/g;
-    write_file(File::Spec->catfile($module_dir, 'FHCoreInstalled.pm'), $module);
+    write_file(File::Spec->catfile($vmodule_dir, 'FHCoreInstalled.pm'), $module);
     my $native = "libfhcore.$lib_ext";
-    make_path(File::Spec->catdir($dist, 'vendor'));
-    write_file(File::Spec->catfile($dist, 'vendor', $native), slurp_raw($cand->{path}));
+    make_path(File::Spec->catdir($vdist, 'vendor'));
+    write_file(File::Spec->catfile($vdist, 'vendor', $native), slurp_raw($cand->{path}));
     my $configure = $MAKEFILE_PL;
     $configure =~ s/__NATIVE__/$native/g;
-    write_file(File::Spec->catfile($dist, 'Makefile.PL'), $configure);
+    write_file(File::Spec->catfile($vdist, 'Makefile.PL'), $configure);
     # Require a new copy from make install, never the preceding install's file.
     unlink($installed_lib) or die "unlink $installed_lib: $!" if -e $installed_lib;
     my $cwd = getcwd();
-    chdir $dist or die "chdir $dist: $!";
+    chdir $vdist or die "chdir $vdist: $!";
     for my $step (['configure', $^X, 'Makefile.PL', "INSTALL_BASE=$base"],
                   ['build', 'make'], ['install', 'make', 'install']) {
         my ($name, @cmd) = @$step;
         my ($st, $out) = run_cmd(@cmd);
         die "distribution $version $name failed (" . status_label($st) . "): $out\n"
             unless $st->{kind} eq 'exit' && $st->{code} == 0;
+        record_check(name => "distribution $version $name succeeded", ok => 1, status => status_label($st));
     }
     chdir $cwd or die "chdir $cwd: $!";
     die "distribution $version did not install the expected library at $installed_lib\n"
         unless -f $installed_lib && sha256_file($installed_lib) eq $cand->{sha256};
+}
+
+# Injected failures: configure or build failing must be detected, never pass.
+sub expect_install_failure {
+    my ($label, $makefile, $module) = @_;
+    my $dir = File::Spec->catdir($tmp, "control-$label");
+    make_path(File::Spec->catdir($dir, 'lib', 'Local'));
+    write_file(File::Spec->catfile($dir, 'lib', 'Local', 'FHCoreInstalled.pm'), $module);
+    write_file(File::Spec->catfile($dir, 'Makefile.PL'), $makefile);
+    my $cwd = getcwd();
+    chdir $dir or die "chdir $dir: $!";
+    my ($cfg_st) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$base");
+    my $detected;
+    if ($cfg_st->{kind} eq 'exit' && $cfg_st->{code} == 0) {
+        my ($mk_st) = run_cmd('make');
+        $detected = !($mk_st->{kind} eq 'exit' && $mk_st->{code} == 0);
+    }
+    else {
+        $detected = 1;
+    }
+    chdir $cwd or die "chdir $cwd: $!";
+    ok($detected, "injected $label failure is detected");
+    record_check(name => "injected $label failure detected", ok => $detected ? 1 : 0);
 }
 
 sub run_installed {
@@ -410,6 +445,16 @@ sub run_installed {
 install_version('1.0');
 pass('disposable distribution installed expected native library');
 record_check(name => 'distribution installed', ok => 1, library_sha256 => $cand->{sha256});
+
+my $control_module = "package Local::FHCoreInstalled;\nour \$VERSION = '9.9';\n1;\n";
+expect_install_failure('configure', "die \"injected configure failure\\n\";\n", $control_module);
+expect_install_failure('build', <<'CTRL', $control_module);
+use strict;
+use warnings;
+use ExtUtils::MakeMaker;
+WriteMakefile(NAME => 'Local::FHCoreInstalled', VERSION_FROM => 'lib/Local/FHCoreInstalled.pm');
+sub MY::postamble { "all :: injected_fail\ninjected_fail :\n\t\$(NOECHO) false\n" }
+CTRL
 
 # Snapshot the v1 install for rollback.
 my $snapshot = File::Spec->catfile($tmp, 'v1-snapshot.tar');
@@ -470,6 +515,7 @@ my ($ver_st, $ver_out) = run_cmd($^X, '-MLocal::FHCoreInstalled', '-e', 'print $
 chdir $cwd or die "chdir: $!";
 BAIL_OUT("v2 install check failed: $ver_out") unless $ver_st->{kind} eq 'exit' && $ver_st->{code} == 0 && $ver_out eq '2.0';
 pass('v2 installed');
+record_check(name => 'upgrade replaced installed module', ok => $ver_out eq '2.0' ? 1 : 0, got => $ver_out);
 
 remove_tree($base);
 make_path($base);
