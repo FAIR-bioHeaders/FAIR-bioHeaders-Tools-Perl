@@ -104,6 +104,7 @@ commands and pinned Tools commits.
 - [`AGENTS.md`](AGENTS.md) -- repository rules, federation routing and review gates.
 - [`docs/PLANNING_DOCS.md`](docs/PLANNING_DOCS.md) -- planned POD/API surface.
 - [`docs/PACKAGING_PREPARATION.md`](docs/PACKAGING_PREPARATION.md) -- packaging gates.
+- [`docs/CPAN_READINESS.md`](docs/CPAN_READINESS.md) -- CPAN gates, provenance and non-claims.
 - [`docs/CARGO_DIST_FIXTURE_QUALIFICATION.md`](docs/CARGO_DIST_FIXTURE_QUALIFICATION.md) -- fixture receipt.
 
 Owning work: [Perl #1](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/1)

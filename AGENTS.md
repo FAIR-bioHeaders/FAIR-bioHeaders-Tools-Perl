@@ -255,7 +255,7 @@ pre-existing or infrastructure-only without evidence.
 - Agent merge policy and human overrides: [`docs/AGENT-MERGE-POLICY.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/eba27b722b68d9adf3aac27aa0aad9fe1907d086/docs/AGENT-MERGE-POLICY.md).
 - Project routing and completion: [`docs/PROJECT-ROUTING.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/eba27b722b68d9adf3aac27aa0aad9fe1907d086/docs/PROJECT-ROUTING.md).
 - Deposition strategy: [`docs/DEPOSITION-STRATEGY.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/66b935c78c26778ef8c0115ee931e78733346872/docs/DEPOSITION-STRATEGY.md).
-- Local plans and evidence: [`docs/PLANNING_DOCS.md`](docs/PLANNING_DOCS.md), [`docs/PACKAGING_PREPARATION.md`](docs/PACKAGING_PREPARATION.md), [`docs/CARGO_DIST_FIXTURE_QUALIFICATION.md`](docs/CARGO_DIST_FIXTURE_QUALIFICATION.md).
+- Local plans and evidence: [`docs/PLANNING_DOCS.md`](docs/PLANNING_DOCS.md), [`docs/PACKAGING_PREPARATION.md`](docs/PACKAGING_PREPARATION.md), [`docs/CARGO_DIST_FIXTURE_QUALIFICATION.md`](docs/CARGO_DIST_FIXTURE_QUALIFICATION.md), [`docs/CPAN_READINESS.md`](docs/CPAN_READINESS.md).
 - Owning project/tracker: check the live board and latest operative tracker; do not hardcode progress.
 - Version and release authority: Specification owns shared contracts; repository releases are separate from contract versions.
 - Acceptance, preservation, publication and deployment are separate gates.
