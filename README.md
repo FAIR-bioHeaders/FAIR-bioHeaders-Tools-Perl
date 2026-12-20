@@ -63,6 +63,9 @@ job, not a support matrix.
   FASTA and GFA (plain/gzip) verification, streaming FASTA, checksum failure,
   malformed input, byte boundaries, foreign container, limit outcome,
   ownership and ABI/engine refusal controls.
+- `t/required-check-accounting.t` -- extracts the probe's manifest accounting
+  and proves it rejects missing, zero, skipped, duplicate, failed and falsely
+  successful runs.
   `.github/workflows/perl-fasta-verification.yml` runs them on `ubuntu-24.04`
   against `core-v0.6.0` (`b1f1468`, ABI 0.6).
 - `docs/CARGO_DIST_FIXTURE_QUALIFICATION.md`, `docs/PACKAGING_PREPARATION.md` --

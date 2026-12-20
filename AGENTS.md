@@ -235,8 +235,8 @@ pre-existing or infrastructure-only without evidence.
 
 - Use native Perl and Rust tooling. No Python infrastructure.
 - The bounded checks are `perl -c` on the scripts, `prove` on
-  `t/qualification-controls.t`, `t/documentation.t` and
-  `t/fasta-verification-controls.t`, the loader qualification, its fail-closed
+  `t/qualification-controls.t`, `t/documentation.t`,
+  `t/fasta-verification-controls.t` and `t/required-check-accounting.t`, the loader qualification, its fail-closed
   negative controls, the Cargo-dist fixture qualification and the FASTA/
   GFA/streaming verification probe (`scripts/ffi_fasta_verification.pl`). Read the workflows
   for exact pinned identities and environments.

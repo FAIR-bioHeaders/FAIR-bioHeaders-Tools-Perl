@@ -562,27 +562,38 @@ my $ran = Test::More->builder->current_test;
 ok($ran > 0, 'non-zero checks executed');
 record_check(name => 'non-zero checks executed', ok => $ran > 0 ? 1 : 0, count => $ran);
 
-sub required_checks_satisfied {
+# Pure accounting: every required name present exactly once and successful,
+# at least one check executed, the TAP suite passing, and no skip/todo.
+sub manifest_problems {
+    my ($checks, $required, $details, $ran, $passing) = @_;
     my (%seen, @problems);
-    for my $c (@{$receipt->{checks}}) {
+    push @problems, 'no checks executed' unless defined $ran && $ran > 0;
+    push @problems, 'TAP suite is not passing' unless $passing;
+    for my $c (@$checks) {
         my $name = $c->{name} // '';
         next if $name eq '';
         $seen{$name}++;
         push @problems, "duplicate check: $name" if $seen{$name} > 1;
         push @problems, "required check not ok: $name" if !$c->{ok};
     }
-    for my $req (@REQUIRED_CHECKS) {
+    for my $req (@$required) {
         push @problems, "missing required check: $req" if !$seen{$req};
     }
-    my $builder = eval { Test::More->builder };
-    if ($builder) {
-        for my $d ($builder->details) {
-            my $type = $d->{type} || '';
-            my $name = $d->{name} || '(unnamed)';
-            push @problems, "TAP skip not allowed: $name" if $type eq 'skip';
-            push @problems, "TAP todo not allowed: $name" if $type eq 'todo';
-        }
+    for my $d (@$details) {
+        my $type = $d->{type} || '';
+        my $name = $d->{name} || '(unnamed)';
+        push @problems, "TAP skip not allowed: $name" if $type eq 'skip';
+        push @problems, "TAP todo not allowed: $name" if $type eq 'todo';
     }
+    return @problems;
+}
+
+sub required_checks_satisfied {
+    my $builder = eval { Test::More->builder };
+    my @details = $builder ? $builder->details : ();
+    my $ran = $builder ? $builder->current_test : 0;
+    my $passing = $builder && $builder->is_passing ? 1 : 0;
+    my @problems = manifest_problems($receipt->{checks}, \@REQUIRED_CHECKS, \@details, $ran, $passing);
     return (scalar(@problems) == 0, \@problems);
 }
 
