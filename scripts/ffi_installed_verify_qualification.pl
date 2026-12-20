@@ -97,7 +97,7 @@ my $receipt = {
         usethreads => ($Config{usethreads} || ''),
         useithreads => ($Config{useithreads} || ''),
         ccname => ($Config{ccname} || $Config{cc} || ''),
-        network_denial => 'NOT_RUN',
+        network_denial => 'invalid-proxy control; OS-level denial NOT_RUN',
     },
     artifact => {},
     fixture => {},
@@ -392,13 +392,25 @@ sub install_version {
     unlink($installed_lib) or die "unlink $installed_lib: $!" if -e $installed_lib;
     my $cwd = getcwd();
     chdir $vdist or die "chdir $vdist: $!";
-    for my $step (['configure', $^X, 'Makefile.PL', "INSTALL_BASE=$base"],
-                  ['build', 'make'], ['install', 'make', 'install']) {
-        my ($name, @cmd) = @$step;
-        my ($st, $out) = run_cmd(@cmd);
-        die "distribution $version $name failed (" . status_label($st) . "): $out\n"
-            unless $st->{kind} eq 'exit' && $st->{code} == 0;
-        record_check(name => "distribution $version $name succeeded", ok => 1, status => status_label($st));
+    # Offline control: an unusable proxy and Cargo offline mean any attempted
+    # network access during configure/build/install would fail. OS-level
+    # network denial is NOT_RUN and is not claimed.
+    my %offline = (
+        http_proxy => 'http://127.0.0.1:9', https_proxy => 'http://127.0.0.1:9',
+        HTTP_PROXY => 'http://127.0.0.1:9', HTTPS_PROXY => 'http://127.0.0.1:9',
+        no_proxy => '', NO_PROXY => '', CARGO_NET_OFFLINE => 'true',
+    );
+    {
+        local @ENV{ keys %offline } = values %offline;
+        for my $step (['configure', $^X, 'Makefile.PL', "INSTALL_BASE=$base"],
+                      ['build', 'make'], ['install', 'make', 'install']) {
+            my ($name, @cmd) = @$step;
+            my ($st, $out) = run_cmd(@cmd);
+            die "distribution $version $name failed (" . status_label($st) . "): $out\n"
+                unless $st->{kind} eq 'exit' && $st->{code} == 0;
+            record_check(name => "distribution $version $name succeeded", ok => 1,
+                status => status_label($st), offline_control => 'invalid-proxy');
+        }
     }
     chdir $cwd or die "chdir $cwd: $!";
     die "distribution $version did not install the expected library at $installed_lib\n"
