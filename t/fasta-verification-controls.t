@@ -99,8 +99,9 @@ if (!$ENV{FHCORE_LIB}) {
 my $fixture = $ENV{FHCORE_FIXTURE} or fail('FHCORE_FIXTURE is required with FHCORE_LIB');
 my $tmp = tempdir(CLEANUP => 1);
 my $receipt = $ENV{FHCORE_RECEIPT} || "$tmp/receipt.json";
+my @gfa = $ENV{FHCORE_GFA_FIXTURE} ? ('--gfa-fixture', $ENV{FHCORE_GFA_FIXTURE}) : ();
 
-($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture, @identity, '--receipt', $receipt);
+($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture, @gfa, @identity, '--receipt', $receipt);
 is($st->{kind}, 'exit', 'fixture verification: normal exit');
 is($st->{code}, 0, 'accepted ABI fixture verification exits 0') or diag($out);
 ok(-s $receipt, 'receipt written');
@@ -113,6 +114,9 @@ if (-s $receipt) {
     is($r->{tests}{required_checks_ok}, 1, 'required checks satisfied');
     is($r->{artifact}{sha256}, file_sha256($ENV{FHCORE_LIB}), 'receipt records the tested library hash');
     is($r->{fixture}{sha256}, file_sha256($fixture), 'receipt records the tested fixture hash');
+    if ($ENV{FHCORE_GFA_FIXTURE}) {
+        is($r->{gfa_fixture}{sha256}, file_sha256($ENV{FHCORE_GFA_FIXTURE}), 'receipt records the tested GFA fixture hash');
+    }
 }
 
 ($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture,
