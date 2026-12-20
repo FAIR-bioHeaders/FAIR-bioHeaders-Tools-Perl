@@ -81,6 +81,9 @@ my @REQUIRED_CHECKS = (
     'required checks satisfied',
 );
 my @STREAM_CHECKS = (
+    'streaming: new succeeds',
+    'streaming: feed succeeds',
+    'streaming: finish succeeds',
     'streaming: outcome matches one-shot',
     'streaming: checksum matches',
     'streaming: stream and result freed',
@@ -463,30 +466,51 @@ subtest 'limit outcome' => sub {
 
 subtest 'streaming FASTA matches one-shot' => sub {
     my $sp = ptr_buf(); my $errp = ptr_buf();
+    my $check_step = sub {
+        my ($name, $rc, $valid) = @_;
+        my $err = deref_ptr($errp);
+        my $code = $err ? fh_error_code($err) : undef;
+        fh_error_free($err) if $err;
+        $errp = ptr_buf();
+        my $ok = $rc == 0 && $valid && !$err;
+        ok($ok, "streaming $name succeeds") or diag("rc=$rc; error code=" . ($code // 'none'));
+        record_check(name => "streaming: $name succeeds", ok => $ok ? 1 : 0,
+            rc => $rc, error_code => $code);
+        return $ok;
+    };
     my $rc = fh_stream_new($engine, FH_OP_VERIFY, FH_C_AUTO, buf_ptr($sp), buf_ptr($errp));
     my $stream = deref_ptr($sp);
-    is($rc, 0, 'fh_stream_new rc OK');
-    ok($stream != 0, 'stream handle non-null');
-    my $feed_failures = 0;
+    if (!$check_step->('new', $rc, $stream)) {
+        fh_stream_free($stream) if $stream;
+        return;
+    }
+    my $feed_rc = 0;
     for (my $off = 0; $off < length $fixture_bytes; $off += 97) {
         my $chunk = substr($fixture_bytes, $off, 97);
         my $complete = pack('i', 0);
-        my $frc = fh_stream_feed($stream, buf_ptr($chunk), length $chunk, buf_ptr($complete), buf_ptr($errp));
-        $feed_failures++ if $frc != 0;
+        $feed_rc = fh_stream_feed($stream, buf_ptr($chunk), length $chunk, buf_ptr($complete), buf_ptr($errp));
+        last if $feed_rc != 0 || deref_ptr($errp);
     }
-    is($feed_failures, 0, 'every chunk fed without error');
-
+    if (!$check_step->('feed', $feed_rc, 1)) {
+        fh_stream_free($stream);
+        return;
+    }
     my $rp = ptr_buf();
     $rc = fh_stream_finish($stream, buf_ptr($rp), buf_ptr($errp));
     my $res = deref_ptr($rp);
-    is($rc, 0, 'fh_stream_finish rc OK');
+    if (!$check_step->('finish', $rc, $res)) {
+        fh_result_free($res) if $res;
+        fh_stream_free($stream);
+        return;
+    }
     my $outcome = $res ? fh_result_outcome($res) : -1;
     is($outcome, $one_shot_outcome, 'stream outcome equals one-shot');
     record_check(name => 'streaming: outcome matches one-shot', ok => $outcome == $one_shot_outcome ? 1 : 0,
         stream => $outcome, one_shot => $one_shot_outcome);
     my ($trc, $tri) = $res ? read_i32(\&fh_result_checksum_matches, $res) : (-1, -1);
-    is($tri, $one_shot_tri, 'stream checksum equals one-shot');
-    record_check(name => 'streaming: checksum matches', ok => $tri == $one_shot_tri ? 1 : 0,
+    is($trc, 0, 'stream checksum accessor rc OK');
+    is($tri, $one_shot_tri, 'stream checksum equals one-shot') if $trc == 0;
+    record_check(name => 'streaming: checksum matches', ok => $trc == 0 && $tri == $one_shot_tri ? 1 : 0,
         stream => $tri, one_shot => $one_shot_tri);
     my $freed = 0;
     if ($res) { fh_result_free($res); $freed++ }
