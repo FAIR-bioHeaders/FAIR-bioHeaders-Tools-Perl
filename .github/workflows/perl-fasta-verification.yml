@@ -9,13 +9,17 @@ on:
   pull_request:
     paths:
       - 'scripts/ffi_fasta_verification.pl'
+      - 'scripts/ffi_installed_verify_qualification.pl'
       - 't/fasta-verification-controls.t'
+      - 't/installed-verify-controls.t'
       - '.github/workflows/perl-fasta-verification.yml'
   push:
     branches: [licensing-guidance-perl]
     paths:
       - 'scripts/ffi_fasta_verification.pl'
+      - 'scripts/ffi_installed_verify_qualification.pl'
       - 't/fasta-verification-controls.t'
+      - 't/installed-verify-controls.t'
       - '.github/workflows/perl-fasta-verification.yml'
   workflow_dispatch:
 
@@ -80,6 +84,14 @@ jobs:
           FHCORE_EXPECT_ENGINE: "0.6.0"
           FHCORE_REQUIRE_FASTA_VERIFICATION: "1"
         run: prove -v t/fasta-verification-controls.t
+
+      - name: Installed distribution qualification (outside the checkout)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+          FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
+          FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_REQUIRE_INSTALLED_VERIFY: "1"
+        run: prove -v t/installed-verify-controls.t
 
       - name: Tested identities (fresh debug build, not the historical qualified binary)
         run: |

@@ -1,0 +1,562 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use utf8;
+
+# Bounded Perl #2 installed-distribution qualification.
+# NOT a production module, NOT a CPAN release, NOT a support claim.
+#
+# Builds and installs a disposable Perl distribution that carries one exact
+# libfhcore in a private share directory, then exercises the INSTALLED package
+# from outside the source checkout: exact-path discovery, FASTA verification,
+# missing/corrupt library, wrong ABI/engine refusal, rollback and platform
+# identity.
+#
+# Usage:
+#   PERL5LIB=<local-lib>/lib/perl5 perl scripts/ffi_installed_verify_qualification.pl \
+#     --lib /abs/path/libfhcore.(dylib|so|dll) \
+#     --fixture /abs/path/valid.fhr.fasta \
+#     --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+#     [--receipt /path/receipt.json] [--keep]
+
+use Config;
+use Cwd qw(abs_path getcwd);
+use Digest::SHA qw(sha256_hex);
+use File::Basename qw(basename);
+use File::Path qw(make_path remove_tree);
+use File::Spec;
+use File::Temp qw(tempdir);
+use Getopt::Long qw(GetOptions);
+use JSON::PP;
+use Test::More;
+
+my $ORIG_PERL5LIB = $ENV{PERL5LIB} // '';
+my %opt;
+GetOptions(
+    'lib=s'              => \$opt{lib},
+    'fixture=s'          => \$opt{fixture},
+    'expect-abi-major=i' => \$opt{expect_abi_major},
+    'expect-abi-minor=i' => \$opt{expect_abi_minor},
+    'expect-engine=s'    => \$opt{expect_engine},
+    'receipt=s'          => \$opt{receipt},
+    'keep!'              => \$opt{keep},
+    'help!'              => \$opt{help},
+) or die "invalid arguments\n";
+
+if ($opt{help}) {
+    print "usage: $0 --lib PATH --fixture PATH --expect-abi-major N --expect-abi-minor N --expect-engine VER [--receipt FILE] [--keep]\n";
+    exit 0;
+}
+
+for my $k (qw(lib fixture expect_abi_major expect_abi_minor expect_engine)) {
+    die "missing required --" . ($k =~ s/_/-/gr) . "\n" unless defined $opt{$k};
+}
+
+my @REQUIRED_CHECKS = (
+    'discover intended candidate',
+    'distribution installed',
+    'installed module loads outside checkout',
+    'installed ABI/engine identity',
+    'installed bundle identity recorded',
+    'installed valid FASTA valid',
+    'installed valid FASTA checksum matches',
+    'installed changed byte invalid',
+    'installed changed byte checksum mismatch',
+    'installed missing library refused',
+    'installed corrupt library refused',
+    'installed wrong ABI refused',
+    'installed wrong engine refused',
+    'rollback version restored',
+    'rollback library digest restored',
+    'platform identity recorded',
+    'non-zero checks executed',
+    'required checks satisfied',
+);
+
+my $receipt = {
+    kind => 'perl-installed-verify-qualification',
+    issue => 'https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/issues/2',
+    status => 'NOT_RUN',
+    environment => {
+        perl => "$]",
+        archname => $Config{archname},
+        osname => $Config{osname},
+        osvers => $Config{osvers},
+        ivsize => $Config{ivsize} + 0,
+        uvsize => $Config{uvsize} + 0,
+        use64bitint => ($Config{use64bitint} || ''),
+        usethreads => ($Config{usethreads} || ''),
+        useithreads => ($Config{useithreads} || ''),
+        ccname => ($Config{ccname} || $Config{cc} || ''),
+        network_denial => 'NOT_RUN',
+    },
+    artifact => {},
+    fixture => {},
+    checks => [],
+    required_checks => [@REQUIRED_CHECKS],
+};
+my $completed = 0;
+my %seen;
+
+sub record_check {
+    my (%c) = @_;
+    my $name = $c{name} // '';
+    if ($name ne '' && $seen{$name}++) {
+        $c{ok} = 0;
+        $c{error} = "duplicate required check name: $name";
+    }
+    push @{$receipt->{checks}}, \%c;
+    return $c{ok};
+}
+
+sub sha256_file {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or die "cannot read $path: $!";
+    my $sha = Digest::SHA->new(256);
+    $sha->addfile($fh);
+    close $fh;
+    return $sha->hexdigest;
+}
+
+sub slurp_raw {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or die "cannot read $path: $!";
+    local $/;
+    my $data = <$fh>;
+    close $fh;
+    return defined $data ? $data : '';
+}
+
+sub write_file {
+    my ($path, $content) = @_;
+    open my $fh, '>:raw', $path or die "cannot write $path: $!";
+    print {$fh} $content or die "cannot write $path: $!";
+    close $fh or die "cannot close $path: $!";
+}
+
+sub discover_candidate {
+    my ($input) = @_;
+    return { ok => 0, reason => 'missing path' } unless defined $input && length $input;
+    return { ok => 0, reason => 'ambiguous empty path' } if $input =~ /\A\s*\z/;
+    unless ($input =~ m{\A/} || $input =~ m{\A[A-Za-z]:[\\/]}) {
+        return { ok => 0, reason => 'ambiguous non-path name; system library search refused' }
+            unless $input =~ m{[\\/]};
+        return { ok => 0, reason => 'absolute path required' };
+    }
+    my $abs = abs_path($input);
+    return { ok => 0, reason => 'path does not resolve' } unless defined $abs;
+    return { ok => 0, reason => 'not a regular file' } unless -f $abs;
+    return { ok => 0, reason => 'not readable' } unless -r $abs;
+    my $base = basename($abs);
+    return { ok => 0, reason => 'filename not a recognized fhcore shared library' }
+        unless $base =~ /\A(lib)?fhcore\.(dylib|so|dll)(\..+)?\z/ || $base =~ /\Afhcore\.dll\z/;
+    return { ok => 1, path => $abs, basename => $base, sha256 => sha256_file($abs), size => -s $abs };
+}
+
+# Run a command without a shell; classify the raw wait status.
+sub run_cmd {
+    my (@cmd) = @_;
+    my $pid = open(my $fh, '-|');
+    die "fork: $!" unless defined $pid;
+    if (!$pid) {
+        open STDERR, '>&', \*STDOUT or die "dup: $!";
+        exec @cmd;
+        exit 127;
+    }
+    local $/;
+    my $out = <$fh>;
+    close $fh;
+    my $raw = $?;
+    my $st;
+    if ($raw == -1) { $st = { kind => 'wait-error', detail => "$!" }; }
+    elsif ($raw & 127) { $st = { kind => 'signal', signal => ($raw & 127), core => ($raw & 128) ? 1 : 0 }; }
+    else { $st = { kind => 'exit', code => $raw >> 8 }; }
+    return ($st, defined $out ? $out : '');
+}
+
+sub status_label {
+    my ($s) = @_;
+    return "wait-error:$s->{detail}" if $s->{kind} eq 'wait-error';
+    return "signal:$s->{signal}" . ($s->{core} ? ':core' : '') if $s->{kind} eq 'signal';
+    return "exit:$s->{code}";
+}
+
+my $cand = discover_candidate($opt{lib});
+ok($cand->{ok}, 'intended candidate discovered by explicit path') or diag(explain($cand));
+record_check(name => 'discover intended candidate', ok => $cand->{ok} ? 1 : 0, %$cand);
+BAIL_OUT('cannot continue without intended candidate') unless $cand->{ok};
+
+my $fixture_sha = sha256_file($opt{fixture});
+my $fixture_bytes = slurp_raw($opt{fixture});
+$receipt->{artifact} = {
+    path => $cand->{path}, basename => $cand->{basename}, sha256 => $cand->{sha256}, size => $cand->{size},
+    expected_abi_major => $opt{expect_abi_major} + 0,
+    expected_abi_minor => $opt{expect_abi_minor} + 0,
+    expected_engine => $opt{expect_engine},
+};
+$receipt->{fixture} = { path => $opt{fixture}, sha256 => $fixture_sha, size => length $fixture_bytes };
+
+my $abi = "$opt{expect_abi_major}.$opt{expect_abi_minor}";
+my $tmp = tempdir('perl-installed-verify-XXXXXXXX', DIR => File::Spec->tmpdir, CLEANUP => !$opt{keep});
+my $base = File::Spec->catdir($tmp, 'install-base');
+my $share = File::Spec->catdir($base, 'share');
+my $dist = File::Spec->catdir($tmp, 'dist');
+my $elsewhere = File::Spec->catdir($tmp, 'elsewhere');
+make_path($share, $dist, $elsewhere);
+
+my $lib_ext = $cand->{basename} =~ /\.(dylib|so|dll)/ ? $1 : 'so';
+my $installed_lib = File::Spec->catfile($share, "libfhcore.$lib_ext");
+my $perl_lib = File::Spec->catdir($base, 'lib', 'perl5');
+my $module_dir = File::Spec->catdir($dist, 'lib', 'Local');
+make_path($module_dir);
+
+my $MODULE = <<'PM';
+package Local::FHCoreInstalled;
+use strict;
+use warnings;
+use FFI::Platypus;
+
+our $VERSION = '__VERSION__';
+
+sub _read_out {
+    my ($ffi, $pp, $np) = @_;
+    my $p = unpack('Q', $pp);
+    my $n = unpack('Q', $np);
+    return undef if !$p;
+    return '' if $n == 0;
+    my $tmp = $ffi->cast('opaque' => 'string', $p);
+    return substr($tmp, 0, $n);
+}
+
+sub new {
+    my ($class, %arg) = @_;
+    my $lib = $arg{lib} // '__LIB__';
+    my $expect_abi = $arg{expect_abi} // '__ABI__';
+    my $expect_engine = $arg{expect_engine} // '__ENGINE__';
+    die "missing library: $lib\n" unless -f $lib && -r $lib;
+
+    my $ffi = FFI::Platypus->new(api => 2);
+    $ffi->lib($lib);
+    $ffi->attach(fh_abi_major => [] => 'uint32');
+    $ffi->attach(fh_abi_minor => [] => 'uint32');
+    $ffi->attach(fh_engine_version => ['opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_engine_new => ['opaque', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_engine_free => ['opaque'] => 'void');
+    $ffi->attach(fh_error_free => ['opaque'] => 'void');
+    $ffi->attach(fh_options_new => ['opaque'] => 'sint32');
+    $ffi->attach(fh_options_free => ['opaque'] => 'void');
+    $ffi->attach(fh_verify_bytes => ['opaque', 'sint32', 'sint32', 'opaque', 'size_t', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_result_free => ['opaque'] => 'void');
+    $ffi->attach(fh_result_outcome => ['opaque'] => 'sint32');
+    $ffi->attach(fh_result_checksum_matches => ['opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_result_provenance => ['opaque', 'sint32', 'opaque', 'opaque'] => 'sint32');
+
+    my $got_abi = fh_abi_major() . '.' . fh_abi_minor();
+    die "ABI mismatch: expected $expect_abi, got $got_abi\n" if $got_abi ne $expect_abi;
+
+    my $vp = pack('Q', 0); my $vn = pack('Q', 0);
+    my $vrc = fh_engine_version(unpack('Q', pack('P', $vp)), unpack('Q', pack('P', $vn)));
+    my $engine = $vrc == 0 ? _read_out($ffi, $vp, $vn) : undef;
+    die "engine mismatch: expected $expect_engine, got " . ($engine // 'undef') . "\n"
+        if !defined $engine || $engine ne $expect_engine;
+
+    my $op = pack('Q', 0);
+    my $orc = fh_options_new(unpack('Q', pack('P', $op)));
+    my $opts = unpack('Q', $op);
+    my $ep = pack('Q', 0); my $errp = pack('Q', 0);
+    my $erc = fh_engine_new($opts, unpack('Q', pack('P', $ep)), unpack('Q', pack('P', $errp)));
+    my $engine_h = unpack('Q', $ep);
+    my $err = unpack('Q', $errp);
+    fh_error_free($err) if $err;
+    fh_options_free($opts) if $opts;
+    die "engine creation failed: rc=$erc\n" if $erc != 0 || !$engine_h;
+
+    return bless { ffi => $ffi, lib => $lib, abi => $got_abi, engine_version => $engine, engine => $engine_h }, $class;
+}
+
+sub identity {
+    my ($self) = @_;
+    return { lib => $self->{lib}, abi => $self->{abi}, engine => $self->{engine_version}, version => $VERSION };
+}
+
+sub verify {
+    my ($self, $bytes) = @_;
+    my $ffi = $self->{ffi};
+    my $rp = pack('Q', 0); my $errp = pack('Q', 0);
+    my $rc = fh_verify_bytes($self->{engine}, 1, 0, unpack('Q', pack('P', $bytes)), length($bytes),
+        unpack('Q', pack('P', $rp)), unpack('Q', pack('P', $errp)));
+    my $err = unpack('Q', $errp);
+    if ($rc != 0) {
+        fh_error_free($err) if $err;
+        die "verify call failed: rc=$rc\n";
+    }
+    my $res = unpack('Q', $rp);
+    die "verify returned no result\n" unless $res;
+    my $outcome = fh_result_outcome($res);
+    my $trib = pack('i', 0);
+    fh_result_checksum_matches($res, unpack('Q', pack('P', $trib)));
+    my $tri = unpack('i', $trib);
+    my ($bp, $bn) = (pack('Q', 0), pack('Q', 0));
+    my $brc = fh_result_provenance($res, 2, unpack('Q', pack('P', $bp)), unpack('Q', pack('P', $bn)));
+    my $bundle = $brc == 0 ? _read_out($ffi, $bp, $bn) : undef;
+    fh_result_free($res);
+    return { outcome => $outcome, checksum_matches => $tri, bundle => $bundle };
+}
+
+sub DESTROY {
+    my ($self) = @_;
+    return if !$self->{engine} || ${^GLOBAL_PHASE} eq 'DESTRUCT';
+    fh_engine_free($self->{engine});
+    $self->{engine} = 0;
+}
+
+1;
+PM
+
+my $MAKEFILE_PL = <<'MPL';
+use strict;
+use warnings;
+use ExtUtils::MakeMaker;
+WriteMakefile(
+    NAME         => 'Local::FHCoreInstalled',
+    VERSION_FROM => 'lib/Local/FHCoreInstalled.pm',
+    PREREQ_PM    => { 'FFI::Platypus' => '2.00' },
+);
+MPL
+
+my $INSTALLED_TEST = <<'IT';
+use strict;
+use warnings;
+use JSON::PP;
+use Local::FHCoreInstalled;
+
+my %arg;
+for my $pair (@ARGV) { my ($k, $v) = split /=/, $pair, 2; $arg{$k} = $v; }
+my $mode = $arg{mode} // 'valid';
+my $fixture = $arg{fixture} // die "fixture required\n";
+
+my %out;
+eval {
+    my %new;
+    $new{lib} = $arg{lib} if defined $arg{lib};
+    $new{expect_abi} = $arg{expect_abi} if defined $arg{expect_abi};
+    $new{expect_engine} = $arg{expect_engine} if defined $arg{expect_engine};
+    my $m = Local::FHCoreInstalled->new(%new);
+    $out{identity} = $m->identity;
+    if ($mode eq 'valid' || $mode eq 'tampered') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        if ($mode eq 'tampered') {
+            my $gt = index($bytes, "\n>");
+            my $nl = index($bytes, "\n", $gt + 1);
+            substr($bytes, $nl + 1, 1) = substr($bytes, $nl + 1, 1) eq 'A' ? 'C' : 'A';
+        }
+        $out{verify} = $m->verify($bytes);
+    }
+    1;
+} or do { $out{error} = "$@" };
+print JSON::PP->new->canonical->encode(\%out);
+exit(defined $out{error} ? 1 : 0);
+IT
+
+sub install_version {
+    my ($version) = @_;
+    my $module = $MODULE;
+    $module =~ s/__VERSION__/$version/g;
+    $module =~ s/__LIB__/$installed_lib/g;
+    $module =~ s/__ABI__/$abi/g;
+    $module =~ s/__ENGINE__/$opt{expect_engine}/g;
+    write_file(File::Spec->catfile($module_dir, 'FHCoreInstalled.pm'), $module);
+    write_file(File::Spec->catfile($dist, 'Makefile.PL'), $MAKEFILE_PL);
+    my $cwd = getcwd();
+    chdir $dist or die "chdir $dist: $!";
+    my ($cfg) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$base");
+    my ($mk) = run_cmd('make');
+    my ($ins, $ins_out) = run_cmd('make', 'install');
+    chdir $cwd or die "chdir $cwd: $!";
+    return ($cfg, $mk, $ins, $ins_out);
+}
+
+sub run_installed {
+    my (%arg) = @_;
+    my @args = map { "$_=$arg{$_}" } grep { defined $arg{$_} } sort keys %arg;
+    my $cwd = getcwd();
+    chdir $elsewhere or die "chdir $elsewhere: $!";
+    local $ENV{PERL5LIB} = join($Config{path_sep} || ':', $perl_lib, grep { length } $ORIG_PERL5LIB);
+    my ($st, $out) = run_cmd($^X, '-e', $INSTALLED_TEST, @args);
+    chdir $cwd or die "chdir $cwd: $!";
+    # FFI::Platypus may warn before the JSON; take the final JSON object.
+    my ($json) = $out =~ /(\{.*\})\s*\z/s;
+    my $parsed = $json ? (eval { JSON::PP->new->decode($json) } || {}) : {};
+    return ($st, $out, $parsed);
+}
+
+my ($cfg, $mk, $ins, $ins_out) = install_version('1.0');
+ok($ins->{kind} eq 'exit' && $ins->{code} == 0, 'disposable distribution installed')
+    or diag($ins_out);
+record_check(name => 'distribution installed', ok => ($ins->{kind} eq 'exit' && $ins->{code} == 0) ? 1 : 0, status => status_label($ins));
+write_file($installed_lib, slurp_raw($cand->{path})) if !-e $installed_lib;
+
+# Snapshot the v1 install for rollback.
+my $snapshot = File::Spec->catfile($tmp, 'v1-snapshot.tar');
+my $cwd = getcwd();
+chdir $base or die "chdir $base: $!";
+my ($tar_st, $tar_out) = run_cmd('tar', '-cf', $snapshot, '.');
+chdir $cwd or die "chdir $cwd: $!";
+ok($tar_st->{kind} eq 'exit' && $tar_st->{code} == 0, 'v1 snapshot created') or diag($tar_out);
+
+my ($vst, $vout, $v) = run_installed(mode => 'valid', fixture => $opt{fixture});
+ok($vst->{kind} eq 'exit' && $vst->{code} == 0, 'installed test runs outside checkout') or diag($vout);
+record_check(name => 'installed module loads outside checkout', ok => ($vst->{kind} eq 'exit' && $vst->{code} == 0) ? 1 : 0, status => status_label($vst));
+my $ident = $v->{identity} || {};
+ok(($ident->{abi} // '') eq $abi && ($ident->{engine} // '') eq $opt{expect_engine}, 'installed ABI/engine identity');
+record_check(name => 'installed ABI/engine identity', ok => (($ident->{abi} // '') eq $abi && ($ident->{engine} // '') eq $opt{expect_engine}) ? 1 : 0, %$ident);
+my $bundle = $v->{verify}{bundle} // '';
+$receipt->{bundle_id} = $bundle;
+ok(length $bundle, 'installed bundle identity recorded');
+record_check(name => 'installed bundle identity recorded', ok => length $bundle ? 1 : 0, bundle => $bundle);
+ok(($v->{verify}{outcome} // -1) == 0, 'installed valid FASTA outcome valid');
+record_check(name => 'installed valid FASTA valid', ok => ($v->{verify}{outcome} // -1) == 0 ? 1 : 0, outcome => $v->{verify}{outcome});
+ok(($v->{verify}{checksum_matches} // -1) == 1, 'installed valid FASTA checksum matches');
+record_check(name => 'installed valid FASTA checksum matches', ok => ($v->{verify}{checksum_matches} // -1) == 1 ? 1 : 0);
+
+my ($tst, $tout, $tv) = run_installed(mode => 'tampered', fixture => $opt{fixture});
+ok(($tv->{verify}{outcome} // -1) == 1, 'installed changed byte invalid');
+record_check(name => 'installed changed byte invalid', ok => ($tv->{verify}{outcome} // -1) == 1 ? 1 : 0, outcome => $tv->{verify}{outcome});
+ok(($tv->{verify}{checksum_matches} // -1) == 0, 'installed changed byte checksum mismatch');
+record_check(name => 'installed changed byte checksum mismatch', ok => ($tv->{verify}{checksum_matches} // -1) == 0 ? 1 : 0);
+
+my $saved = File::Spec->catfile($tmp, 'libfhcore.saved');
+rename($installed_lib, $saved) or die "rename $installed_lib: $!";
+my ($mst, $mout, $mv) = run_installed(mode => 'valid', fixture => $opt{fixture});
+ok($mst->{kind} eq 'exit' && $mst->{code} != 0 && ($mv->{error} // '') =~ /missing library/, 'installed missing library refused');
+record_check(name => 'installed missing library refused', ok => ($mst->{kind} eq 'exit' && $mst->{code} != 0 && ($mv->{error} // '') =~ /missing library/) ? 1 : 0, error => $mv->{error});
+rename($saved, $installed_lib) or die "rename $saved: $!";
+
+my $corrupt = File::Spec->catfile($tmp, 'libfhcore.corrupt');
+write_file($corrupt, 'not a shared library');
+my ($cst, $cout, $cv) = run_installed(mode => 'valid', fixture => $opt{fixture}, lib => $corrupt);
+ok($cst->{kind} eq 'exit' && $cst->{code} != 0 && defined $cv->{error}, 'installed corrupt library refused');
+record_check(name => 'installed corrupt library refused', ok => ($cst->{kind} eq 'exit' && $cst->{code} != 0 && defined $cv->{error}) ? 1 : 0, error => $cv->{error});
+
+my ($ast, $aout, $av) = run_installed(mode => 'valid', fixture => $opt{fixture}, expect_abi => '99.6');
+ok($ast->{kind} eq 'exit' && $ast->{code} != 0 && ($av->{error} // '') =~ /ABI mismatch/, 'installed wrong ABI refused');
+record_check(name => 'installed wrong ABI refused', ok => ($ast->{kind} eq 'exit' && $ast->{code} != 0 && ($av->{error} // '') =~ /ABI mismatch/) ? 1 : 0, error => $av->{error});
+
+my ($est, $eout, $ev) = run_installed(mode => 'valid', fixture => $opt{fixture}, expect_engine => '0.0.0');
+ok($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/, 'installed wrong engine refused');
+record_check(name => 'installed wrong engine refused', ok => ($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/) ? 1 : 0, error => $ev->{error});
+
+# Reinstall v2, then roll back to the saved v1 tree.
+my ($c2, $m2, $i2) = install_version('2.0');
+$cwd = getcwd();
+chdir $elsewhere or die "chdir: $!";
+local $ENV{PERL5LIB} = join($Config{path_sep} || ':', $perl_lib, grep { length } $ORIG_PERL5LIB);
+my ($ver_st, $ver_out) = run_cmd($^X, '-MLocal::FHCoreInstalled', '-e', 'print $Local::FHCoreInstalled::VERSION');
+chdir $cwd or die "chdir: $!";
+ok($ver_out eq '2.0', 'v2 installed') or diag("got $ver_out");
+
+remove_tree($base);
+make_path($base);
+$cwd = getcwd();
+chdir $base or die "chdir: $!";
+my ($rst, $rout) = run_cmd('tar', '-xf', $snapshot);
+chdir $cwd or die "chdir: $!";
+chdir $elsewhere or die "chdir: $!";
+$ENV{PERL5LIB} = join($Config{path_sep} || ':', $perl_lib, grep { length } $ORIG_PERL5LIB);
+my ($rver_st, $rver_out) = run_cmd($^X, '-MLocal::FHCoreInstalled', '-e', 'print $Local::FHCoreInstalled::VERSION');
+my ($rlib_st, $rlib_out) = run_cmd($^X, '-MDigest::SHA=sha256_hex', '-e', 'open my $f,"<:raw",$ARGV[0] or die $!; local $/; print sha256_hex(<$f>)', $installed_lib);
+chdir $cwd or die "chdir: $!";
+ok($rver_out eq '1.0', 'rollback restored version');
+record_check(name => 'rollback version restored', ok => $rver_out eq '1.0' ? 1 : 0, got => $rver_out);
+ok(($rlib_out // '') eq $cand->{sha256}, 'rollback restored library digest');
+record_check(name => 'rollback library digest restored', ok => (($rlib_out // '') eq $cand->{sha256}) ? 1 : 0);
+
+my $libc = $Config{libc} || '';
+if (!$libc && -x '/usr/bin/ldd') {
+    my ($lst, $lout) = run_cmd('ldd', '--version');
+    $libc = (split /\n/, $lout)[0] if $lst->{kind} eq 'exit' && defined $lout;
+}
+$libc ||= 'NOT_RUN';
+my $platform = {
+    perl => "$]", archname => $Config{archname}, osname => $Config{osname}, osvers => $Config{osvers},
+    ivsize => $Config{ivsize} + 0, usethreads => ($Config{usethreads} || ''),
+    useithreads => ($Config{useithreads} || ''), libc => $libc,
+};
+$receipt->{platform} = $platform;
+ok(defined $platform->{archname} && defined $platform->{osname}, 'platform identity recorded');
+record_check(name => 'platform identity recorded', ok => 1, %$platform);
+
+my $ran = Test::More->builder->current_test;
+ok($ran > 0, 'non-zero checks executed');
+record_check(name => 'non-zero checks executed', ok => $ran > 0 ? 1 : 0, count => $ran);
+
+sub manifest_problems {
+    my ($checks, $required, $details, $ran, $passing) = @_;
+    my (%seen, @problems);
+    push @problems, 'no checks executed' unless defined $ran && $ran > 0;
+    push @problems, 'TAP suite is not passing' unless $passing;
+    for my $c (@$checks) {
+        my $name = $c->{name} // '';
+        next if $name eq '';
+        $seen{$name}++;
+        push @problems, "duplicate check: $name" if $seen{$name} > 1;
+        push @problems, "required check not ok: $name" if !$c->{ok};
+    }
+    for my $req (@$required) {
+        push @problems, "missing required check: $req" if !$seen{$req};
+    }
+    for my $d (@$details) {
+        my $type = $d->{type} || '';
+        my $name = $d->{name} || '(unnamed)';
+        push @problems, "TAP skip not allowed: $name" if $type eq 'skip';
+        push @problems, "TAP todo not allowed: $name" if $type eq 'todo';
+    }
+    return @problems;
+}
+
+sub required_checks_satisfied {
+    my $builder = eval { Test::More->builder };
+    my @details = $builder ? $builder->details : ();
+    my $ran = $builder ? $builder->current_test : 0;
+    my $passing = $builder && $builder->is_passing ? 1 : 0;
+    my @problems = manifest_problems($receipt->{checks}, \@REQUIRED_CHECKS, \@details, $ran, $passing);
+    return (scalar(@problems) == 0, \@problems);
+}
+
+my $req_record = { name => 'required checks satisfied', ok => 1, problems => [] };
+push @{$receipt->{checks}}, $req_record;
+$seen{'required checks satisfied'}++;
+my ($req_ok, $req_problems) = required_checks_satisfied();
+$req_record->{ok} = $req_ok ? 1 : 0;
+$req_record->{problems} = $req_problems;
+ok($req_ok, 'required checks present, unique, successful, and no TAP skip/todo');
+diag("required-check failure: $_") for @$req_problems;
+
+$completed = 1;
+
+END {
+    if ($opt{receipt}) {
+        my $builder = eval { Test::More->builder };
+        my $ran = $builder ? $builder->current_test : 0;
+        my $passing = $builder && $builder->is_passing ? 1 : 0;
+        my ($req_ok, $req_problems) = eval { required_checks_satisfied() };
+        $req_ok = 0 if $@;
+        push @$req_problems, "required-check evaluation failed: $@" if $@;
+        my $done = $completed && $ran > 0 && $passing && $req_ok;
+        $receipt->{status} = $done ? 'PASS' : 'FAIL';
+        $receipt->{required_check_failures} = $req_problems;
+        $receipt->{tests} = { ran => $ran, passing => $passing, completed => $completed ? 1 : 0, required_checks_ok => $req_ok ? 1 : 0 };
+        my $write_error;
+        eval {
+            open my $rfh, '>:raw', $opt{receipt} or die "cannot write receipt $opt{receipt}: $!";
+            print {$rfh} JSON::PP->new->canonical->pretty->encode($receipt) or die "cannot write receipt: $!";
+            close $rfh or die "cannot close receipt: $!";
+            1;
+        } or $write_error = $@ || 'unknown receipt write error';
+        if ($write_error) { warn "receipt write failed: $write_error"; exit 1; }
+        exit 1 unless $done;
+    }
+}
+
+done_testing();

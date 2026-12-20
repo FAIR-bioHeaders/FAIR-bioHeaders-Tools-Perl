@@ -44,6 +44,7 @@ releases are newer; do not reuse a receipt for a different artifact.
 | Loader qualification + negative controls | PASS 9/9 top-level TAP tests, 22/22 required named checks | Tools `831eaf7`, ABI 0.3, engine 0.2.0; darwin 26.0 arm64, Perl 5.034001, FFI::Platypus 2.12 | One platform; no Windows, musl, 32-bit IV or non-threaded Perl. |
 | Cargo-dist fixture qualification | PASS 43/43 checks, 36/36 required | Tools `8156dde`, ABI 0.3, engine 0.3.0; darwin 26.0 arm64 | Historical receipt predates review corrections; current CI head is the evidence. OS-level network denial NOT_RUN. |
 | FASTA verification through the C ABI | PASS 13/13 TAP tests, required checks satisfied | Tools `core-v0.6.0` `b1f1468`, ABI 0.6, engine 0.6.0; local debug dylib SHA-256 `9f763f75…55e7`, fixture `baebcb6a…7763`; darwin 26.0 arm64, Perl 5.034001 | Standalone probe, not installed package. CI builds fresh debug `libfhcore` from `b1f1468` under `Cargo.lock` and records its hash: it reuses the accepted ABI 0.6 **identity**, not the historical qualified binary (`ed7951…a07de`). |
+| Installed disposable distribution | PASS 20/20 TAP tests, required checks satisfied | ABI 0.6 / engine 0.6.0, bundle `fhb-e4069b5663d5922e`, dylib `9f763f75…55e7`; darwin 26.0 arm64, Perl 5.034001 | `make install` into an isolated base and tested outside the checkout; not a production module or CPAN package. |
 
 CI on the current head is the place to check current status; the badges above
 run the bounded workflows on `ubuntu-24.04`. A green job is evidence for that
@@ -64,6 +65,12 @@ job, not a support matrix.
   foreign container, limit outcome, ownership and ABI/engine refusal controls.
   `.github/workflows/perl-fasta-verification.yml` runs them on `ubuntu-24.04`
   against `core-v0.6.0` (`b1f1468`, ABI 0.6).
+- `scripts/ffi_installed_verify_qualification.pl` and
+  `t/installed-verify-controls.t` -- build and `make install` a disposable
+  distribution into an isolated base, then test it outside the checkout:
+  exact-path discovery, FASTA verification, missing/corrupt library, wrong
+  ABI/engine, rollback and platform/bundle identity. The same Linux job runs it
+  against the ABI 0.6 build.
 - `docs/CARGO_DIST_FIXTURE_QUALIFICATION.md`, `docs/PACKAGING_PREPARATION.md` --
   detailed receipts, labels and non-claims.
 

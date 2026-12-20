@@ -30,7 +30,9 @@ rename it silently.
 
 **Current state: development and qualification only.** The repository has no
 production Perl module, no `lib/` tree, no `Makefile.PL`/`Build.PL`, no
-`META.json`, no CPAN distribution and no installed-package acceptance. What
+`META.json`, no CPAN distribution and no production installed-package
+acceptance. It does have a disposable installed-distribution qualification
+(`scripts/ffi_installed_verify_qualification.pl`). What
 exists is Perl-native FFI qualification tooling (`scripts/`, `t/`, `fixtures/`)
 and planning/evidence documents in `docs/`. Do not describe a qualification
 harness, a fixture or this guide as a production reader, writer or validator.
@@ -236,7 +238,8 @@ pre-existing or infrastructure-only without evidence.
 - Use native Perl and Rust tooling. No Python infrastructure.
 - The bounded checks are `perl -c` on the scripts, `prove` on
   `t/qualification-controls.t`, `t/documentation.t` and
-  `t/fasta-verification-controls.t`, the loader qualification, its fail-closed
+  `t/fasta-verification-controls.t`,
+  `t/installed-verify-controls.t`, the loader qualification, its fail-closed
   negative controls, the Cargo-dist fixture qualification and the FASTA
   verification probe (`scripts/ffi_fasta_verification.pl`). Read the workflows
   for exact pinned identities and environments.
