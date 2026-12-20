@@ -95,7 +95,9 @@ The qualification workflows pin explicit engine identities: `831eaf7`
 (ABI 0.3, engine 0.2.0) for the loader check, `8156dde` (ABI 0.3, engine
 0.3.0) for the Cargo-dist fixture and `core-v0.6.0` `b1f1468` (ABI 0.6, engine
 0.6.0) for FASTA verification. ABI 0.6 is the accepted shared Linux x86_64
-qualification identity; the others are historical. Current engine releases are
+qualification identity; the others are historical. The FASTA job builds fresh
+debug bytes from `b1f1468` under `Cargo.lock` and records their hashes; it does
+not reuse the historical qualified binary. Current engine releases are
 newer. A receipt belongs to the identity it measured; do not silently reuse it.
 The G1/exact-ABI production gate is separate from these bounded checks.
 

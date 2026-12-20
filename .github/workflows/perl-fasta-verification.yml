@@ -60,8 +60,9 @@ jobs:
       - name: Build exact libfhcore (ABI 0.6)
         working-directory: tools-src
         run: |
-          cargo build -p fair-bioheaders-tools-capi --lib
+          cargo build --locked -p fair-bioheaders-tools-capi --lib
           test -f target/debug/libfhcore.so
+          git rev-parse HEAD
 
       - name: Syntax checks
         run: |
@@ -73,8 +74,27 @@ jobs:
           PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
           FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
           FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_RECEIPT: ${{ runner.temp }}/fasta-verification-receipt.json
           FHCORE_EXPECT_ABI_MAJOR: "0"
           FHCORE_EXPECT_ABI_MINOR: "6"
           FHCORE_EXPECT_ENGINE: "0.6.0"
           FHCORE_REQUIRE_FASTA_VERIFICATION: "1"
         run: prove -v t/fasta-verification-controls.t
+
+      - name: Tested identities (fresh debug build, not the historical qualified binary)
+        run: |
+          lib=tools-src/target/debug/libfhcore.so
+          fixture=tools-src/examples/fhgff3/genome.fhr.fasta
+          sha256sum "$lib" "$fixture" | tee "$RUNNER_TEMP/tested-identities.txt"
+          echo "source=FAIR-bioHeaders-Tools b1f1468 (core-v0.6.0), fresh debug build under Cargo.lock" | tee -a "$RUNNER_TEMP/tested-identities.txt"
+          echo "historical_qualified_binary_libfhcore_sha256=ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de (distinct; not reused)" | tee -a "$RUNNER_TEMP/tested-identities.txt"
+          cat "$RUNNER_TEMP/tested-identities.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assert the receipt names the tested bytes
+        run: |
+          libhash=$(sha256sum tools-src/target/debug/libfhcore.so | cut -d' ' -f1)
+          fixhash=$(sha256sum tools-src/examples/fhgff3/genome.fhr.fasta | cut -d' ' -f1)
+          jq -e --arg l "$libhash" --arg f "$fixhash"             '.status=="PASS" and .artifact.sha256==$l and .fixture.sha256==$f' \
+            "$RUNNER_TEMP/fasta-verification-receipt.json"
+          jq '{status, artifact_sha256:.artifact.sha256, fixture_sha256:.fixture.sha256, tests}' \
+            "$RUNNER_TEMP/fasta-verification-receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
