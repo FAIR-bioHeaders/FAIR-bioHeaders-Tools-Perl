@@ -41,8 +41,17 @@ jobs:
           ref: ${{ inputs.tools_commit || 'e58c81895ffdd6023319286974bd65a605187b1e' }}
           path: tools-src
 
+      - name: Checkout ABI 0.6 source for the reverse-direction control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: b1f1468eee8a6594a2d699137780fcca90faa74a
+          path: tools-src-06
+
       - name: Verify pinned Tools identity
-        run: test "$(git -C tools-src rev-parse HEAD)" = "$TOOLS_COMMIT"
+        run: |
+          test "$(git -C tools-src rev-parse HEAD)" = "$TOOLS_COMMIT"
+          test "$(git -C tools-src-06 rev-parse HEAD)" = b1f1468eee8a6594a2d699137780fcca90faa74a
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, immutable SHA
@@ -61,6 +70,14 @@ jobs:
           cargo build --locked -p fair-bioheaders-tools-capi --lib
           test -f target/debug/libfhcore.so
 
+      - name: Build exact libfhcore (ABI 0.6, reverse-direction control)
+        working-directory: tools-src-06
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/abi06-target
+        run: |
+          cargo build --locked -p fair-bioheaders-tools-capi --lib
+          test -f "$CARGO_TARGET_DIR/debug/libfhcore.so"
+
       - name: Record candidate digests
         run: |
           lib=tools-src/target/debug/libfhcore.so
@@ -73,6 +90,8 @@ jobs:
             sha256sum "$lib" "$header" "$fasta" "$gfa"
             echo "engine_wheel_package_digest=NOT_RUN (no 0.10.0 wheel built or installed in this candidate)"
             echo "historical_abi06_libfhcore_sha256=ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de (distinct; not reused)"
+            echo "reverse_control_abi06_source=b1f1468eee8a6594a2d699137780fcca90faa74a (fresh local build, not the historical binary)"
+            sha256sum "$PWD/abi06-target/debug/libfhcore.so" "$PWD/tools-src-06/crates/fair-bioheaders-tools-capi/include/fhcore.h"
           } | tee "$RUNNER_TEMP/abi07-identities.txt"
           cat "$RUNNER_TEMP/abi07-identities.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -120,4 +139,42 @@ jobs:
           grep -q 'Bail out!.*candidate ABI does not match expected identity' "$RUNNER_TEMP/forward.log"
           test "$rc" -ne 0
           echo "forward refusal exit=$rc (expected nonzero)"
-          echo "reverse direction (0.7 expectations against a 0.6 library) is NOT_RUN in this job: only the 0.7 artifact is built. The recorded 0.6/0.7 darwin receipts cover it."
+
+      - name: Reverse version incompatibility (0.6 library)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          set +e
+          # Same 0.6 artifact must be accepted at its own identity ...
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/abi06-target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src-06/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+            > "$RUNNER_TEMP/reverse-own.log" 2>&1
+          own_rc=$?
+          # ... and refused when asked to be the 0.7 identity.
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/abi06-target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src-06/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 7 --expect-engine 0.10.0 \
+            > "$RUNNER_TEMP/reverse.log" 2>&1
+          rev_rc=$?
+          set -e
+          test "$own_rc" -eq 0
+          grep -q 'Bail out!.*candidate ABI does not match expected identity' "$RUNNER_TEMP/reverse.log"
+          test "$rev_rc" -ne 0
+          echo "0.6 library at its own identity exit=$own_rc; at 0.7 expectations exit=$rev_rc (expected nonzero)"
+
+      - name: Published engine package digest (measured bytes)
+        run: |
+          meta=$(curl -fsS https://pypi.org/pypi/fair-bioheaders-tools/0.10.0/json)
+          echo "$meta" | jq -r '.urls[] | [.filename, .sha256] | @tsv' | tee "$RUNNER_TEMP/pypi-files.txt"
+          url=$(echo "$meta" | jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -1)
+          expected=$(echo "$meta" | jq -r '.urls[] | select(.packagetype=="sdist") | .sha256' | head -1)
+          test -n "$url"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/engine-package.tar.gz"
+          measured=$(sha256sum "$RUNNER_TEMP/engine-package.tar.gz" | cut -d' ' -f1)
+          test "$measured" = "$expected"
+          echo "engine_package_sdist_sha256=$measured (measured bytes match PyPI metadata)"
+          echo "engine_package_files:" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/pypi-files.txt" >> "$GITHUB_STEP_SUMMARY"
