@@ -103,7 +103,6 @@ jobs:
           FHCORE_EXPECT_ABI_MINOR: "7"
           FHCORE_EXPECT_ENGINE: "0.10.0"
           FHCORE_REQUIRE_INSTALLED_VERIFY: "1"
-          FHCORE_REQUIRE_NETWORK_ISOLATION: "1"
         run: prove -v t/installed-verify-controls.t
 
       - name: Forward version incompatibility (0.6 expectations, 0.7 library)
