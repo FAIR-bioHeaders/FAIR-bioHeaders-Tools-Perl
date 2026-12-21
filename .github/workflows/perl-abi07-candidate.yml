@@ -167,14 +167,18 @@ jobs:
 
       - name: Published engine package digest (measured bytes)
         run: |
-          meta=$(curl -fsS https://pypi.org/pypi/fair-bioheaders-tools/0.10.0/json)
-          echo "$meta" | jq -r '.urls[] | [.filename, .sha256] | @tsv' | tee "$RUNNER_TEMP/pypi-files.txt"
-          url=$(echo "$meta" | jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -1)
-          expected=$(echo "$meta" | jq -r '.urls[] | select(.packagetype=="sdist") | .sha256' | head -1)
+          # PEP 691 simple JSON: clean, jq-parseable file hashes.
+          meta=$(curl -fsS -H 'Accept: application/vnd.pypi.simple.v1+json' https://pypi.org/simple/fair-bioheaders-tools/)
+          name=fair_bioheaders_tools-0.10.0.tar.gz
+          echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | [.filename, .hashes.sha256] | @tsv' | tee "$RUNNER_TEMP/pypi-files.txt"
+          url=$(echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | .url')
+          expected=$(echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | .hashes.sha256')
           test -n "$url"
           curl -fsSL "$url" -o "$RUNNER_TEMP/engine-package.tar.gz"
           measured=$(sha256sum "$RUNNER_TEMP/engine-package.tar.gz" | cut -d' ' -f1)
           test "$measured" = "$expected"
-          echo "engine_package_sdist_sha256=$measured (measured bytes match PyPI metadata)"
-          echo "engine_package_files:" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/pypi-files.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "engine_package_sdist_sha256=$measured (measured bytes match the index metadata)"
+          {
+            echo "engine_package_identity: $name"
+            echo "engine_package_sdist_sha256: $measured"
+          } >> "$GITHUB_STEP_SUMMARY"
