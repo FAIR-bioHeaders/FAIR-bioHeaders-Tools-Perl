@@ -27,6 +27,7 @@ use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Getopt::Long qw(GetOptions);
+use IO::Socket::INET;
 use JSON::PP;
 use Test::More;
 
@@ -64,6 +65,7 @@ my @REQUIRED_CHECKS = (
     'distribution 2.0 install succeeded',
     'injected configure failure detected',
     'injected build failure detected',
+    'injected install failure detected',
     'upgrade replaced installed module',
     'installed module loads outside checkout',
     'installed ABI/engine identity',
@@ -82,6 +84,12 @@ my @REQUIRED_CHECKS = (
     'non-zero checks executed',
     'required checks satisfied',
 );
+my @ISOLATION_CHECKS = (
+    'network isolation: outside connect succeeds',
+    'network isolation: isolated connect denied',
+    'network-isolated runtime valid',
+);
+push @REQUIRED_CHECKS, @ISOLATION_CHECKS if $ENV{FHCORE_REQUIRE_NETWORK_ISOLATION};
 my @GFA_CHECKS = (
     'installed GFA plain valid',
     'installed GFA gzip valid',
@@ -107,7 +115,7 @@ my $receipt = {
         usethreads => ($Config{usethreads} || ''),
         useithreads => ($Config{useithreads} || ''),
         ccname => ($Config{ccname} || $Config{cc} || ''),
-        network_denial => 'invalid-proxy control; OS-level denial NOT_RUN',
+        network_denial => 'OS isolation where available; invalid-proxy control otherwise',
     },
     artifact => {},
     fixture => {},
@@ -198,6 +206,26 @@ sub status_label {
     return "wait-error:$s->{detail}" if $s->{kind} eq 'wait-error';
     return "signal:$s->{signal}" . ($s->{core} ? ':core' : '') if $s->{kind} eq 'signal';
     return "exit:$s->{code}";
+}
+
+sub isolation_prefix {
+    if ($^O eq 'darwin' && -x '/usr/bin/sandbox-exec') {
+        return ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny network*)'];
+    }
+    if ($^O eq 'linux') {
+        my ($user_ns) = run_cmd('unshare', '-rn', 'true');
+        return ['unshare', '-rn', '--'] if $user_ns->{kind} eq 'exit' && $user_ns->{code} == 0;
+        my ($net_ns) = run_cmd('unshare', '-n', 'true');
+        return ['unshare', '-n', '--'] if $net_ns->{kind} eq 'exit' && $net_ns->{code} == 0;
+    }
+    return;
+}
+
+my $ISOLATION = isolation_prefix();
+sub isolate {
+    my (@cmd) = @_;
+    return @cmd unless $ISOLATION;
+    return (@$ISOLATION, @cmd);
 }
 
 my $cand = discover_candidate($opt{lib});
@@ -447,7 +475,7 @@ sub install_version {
         for my $step (['configure', $^X, 'Makefile.PL', "INSTALL_BASE=$base"],
                       ['build', 'make'], ['install', 'make', 'install']) {
             my ($name, @cmd) = @$step;
-            my ($st, $out) = run_cmd(@cmd);
+            my ($st, $out) = run_cmd(isolate(@cmd));
             die "distribution $version $name failed (" . status_label($st) . "): $out\n"
                 unless $st->{kind} eq 'exit' && $st->{code} == 0;
             record_check(name => "distribution $version $name succeeded", ok => 1,
@@ -463,19 +491,26 @@ sub install_version {
 sub expect_install_failure {
     my ($label, $makefile, $module) = @_;
     my $dir = File::Spec->catdir($tmp, "control-$label");
-    make_path(File::Spec->catdir($dir, 'lib', 'Local'));
+    my $control_base = File::Spec->catdir($tmp, "control-base-$label");
+    make_path(File::Spec->catdir($dir, 'lib', 'Local'), $control_base);
     write_file(File::Spec->catfile($dir, 'lib', 'Local', 'FHCoreInstalled.pm'), $module);
     write_file(File::Spec->catfile($dir, 'Makefile.PL'), $makefile);
     my $cwd = getcwd();
     chdir $dir or die "chdir $dir: $!";
-    my ($cfg_st) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$base");
+    my ($cfg_st) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$control_base");
     my $detected;
-    if ($cfg_st->{kind} eq 'exit' && $cfg_st->{code} == 0) {
-        my ($mk_st) = run_cmd('make');
-        $detected = !($mk_st->{kind} eq 'exit' && $mk_st->{code} == 0);
+    if (!($cfg_st->{kind} eq 'exit' && $cfg_st->{code} == 0)) {
+        $detected = 1;
     }
     else {
-        $detected = 1;
+        my ($mk_st) = run_cmd('make');
+        if (!($mk_st->{kind} eq 'exit' && $mk_st->{code} == 0)) {
+            $detected = 1;
+        }
+        else {
+            my ($ins_st) = run_cmd('make', 'install');
+            $detected = !($ins_st->{kind} eq 'exit' && $ins_st->{code} == 0);
+        }
     }
     chdir $cwd or die "chdir $cwd: $!";
     ok($detected, "injected $label failure is detected");
@@ -488,13 +523,33 @@ sub run_installed {
     my $cwd = getcwd();
     chdir $elsewhere or die "chdir $elsewhere: $!";
     local $ENV{PERL5LIB} = join($Config{path_sep} || ':', $perl_lib, grep { length } $ORIG_PERL5LIB);
-    my ($st, $out) = run_cmd($^X, '-e', $INSTALLED_TEST, @args);
+    my @cmd = $arg{isolate} ? isolate($^X, '-e', $INSTALLED_TEST, @args) : ($^X, '-e', $INSTALLED_TEST, @args);
+    my ($st, $out) = run_cmd(@cmd);
     chdir $cwd or die "chdir $cwd: $!";
     # FFI::Platypus may warn before the JSON; take the final JSON object.
     my ($json) = $out =~ /(\{.*\})\s*\z/s;
     my $parsed = $json ? (eval { JSON::PP->new->decode($json) } || {}) : {};
     return ($st, $out, $parsed);
 }
+
+subtest 'network isolation control' => sub {
+    if (!$ISOLATION) {
+        note('network isolation unavailable; no isolation checks recorded');
+        return;
+    }
+    my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1)
+        or die "cannot listen: $!";
+    my $port = $server->sockport;
+    my $outside = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port, Timeout => 2) ? 1 : 0;
+    my ($st) = run_cmd(isolate($^X, '-MIO::Socket::INET', '-e',
+        'exit(IO::Socket::INET->new(PeerAddr => q(127.0.0.1), PeerPort => $ARGV[0], Timeout => 2) ? 0 : 1)', $port));
+    my $inside = ($st->{kind} eq 'exit' && $st->{code} == 0) ? 1 : 0;
+    close $server;
+    is($outside, 1, 'outside connect succeeds (control is meaningful)');
+    is($inside, 0, 'isolated connect is denied');
+    record_check(name => 'network isolation: outside connect succeeds', ok => $outside ? 1 : 0);
+    record_check(name => 'network isolation: isolated connect denied', ok => !$inside ? 1 : 0);
+};
 
 install_version('1.0');
 pass('disposable distribution installed expected native library');
@@ -509,6 +564,13 @@ use ExtUtils::MakeMaker;
 WriteMakefile(NAME => 'Local::FHCoreInstalled', VERSION_FROM => 'lib/Local/FHCoreInstalled.pm');
 sub MY::postamble { "all :: injected_fail\ninjected_fail :\n\t\$(NOECHO) false\n" }
 CTRL
+expect_install_failure('install', <<'CTRL', $control_module);
+use strict;
+use warnings;
+use ExtUtils::MakeMaker;
+WriteMakefile(NAME => 'Local::FHCoreInstalled', VERSION_FROM => 'lib/Local/FHCoreInstalled.pm');
+sub MY::postamble { "install :: injected_fail\ninjected_fail :\n\t\$(NOECHO) false\n" }
+CTRL
 
 # Snapshot the v1 install for rollback.
 my $snapshot = File::Spec->catfile($tmp, 'v1-snapshot.tar');
@@ -517,6 +579,13 @@ chdir $base or die "chdir $base: $!";
 my ($tar_st, $tar_out) = run_cmd('tar', '-cf', $snapshot, '.');
 chdir $cwd or die "chdir $cwd: $!";
 ok($tar_st->{kind} eq 'exit' && $tar_st->{code} == 0, 'v1 snapshot created') or diag($tar_out);
+
+my ($irst, $irout, $ir) = run_installed(mode => 'valid', fixture => $opt{fixture}, isolate => 1);
+my $irok = $ISOLATION && $irst->{kind} eq 'exit' && $irst->{code} == 0 && ($ir->{verify}{outcome} // -1) == 0;
+if ($ISOLATION) {
+    ok($irok, 'installed runtime works under network isolation');
+    record_check(name => 'network-isolated runtime valid', ok => $irok ? 1 : 0);
+}
 
 my ($vst, $vout, $v) = run_installed(mode => 'valid', fixture => $opt{fixture});
 ok($vst->{kind} eq 'exit' && $vst->{code} == 0, 'installed test runs outside checkout') or diag($vout);
