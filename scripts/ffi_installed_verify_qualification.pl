@@ -98,6 +98,8 @@ my @GFA_CHECKS = (
     'installed non-UTF8 header invalid',
     'installed foreign container typed',
     'installed repeated calls stable',
+    'installed gzip FASTA valid',
+    'installed limit outcome typed',
     'installed streaming valid',
     'installed failed stream construction',
     'installed failed stream feed',
@@ -322,6 +324,7 @@ sub new {
     $ffi->attach(fh_error_free => ['opaque'] => 'void');
     $ffi->attach(fh_options_new => ['opaque'] => 'sint32');
     $ffi->attach(fh_options_free => ['opaque'] => 'void');
+    $ffi->attach(fh_options_set_limit => ['opaque', 'sint32', 'uint64'] => 'sint32');
     $ffi->attach(fh_verify_bytes => ['opaque', 'sint32', 'sint32', 'opaque', 'size_t', 'opaque', 'opaque'] => 'sint32');
     $ffi->attach(fh_result_free => ['opaque'] => 'void');
     $ffi->attach(fh_result_outcome => ['opaque'] => 'sint32');
@@ -364,10 +367,32 @@ sub identity {
 
 sub verify {
     my ($self, $bytes, %arg) = @_;
+    return $self->_verify_with($self->{engine}, $bytes, $arg{container} // 0);
+}
+
+sub verify_limit {
+    my ($self, $bytes, $limit) = @_;
+    my $op = pack('Q', 0);
+    fh_options_new(unpack('Q', pack('P', $op)));
+    my $opts = unpack('Q', $op);
+    fh_options_set_limit($opts, 0, $limit);
+    my $ep = pack('Q', 0); my $errp = pack('Q', 0);
+    fh_engine_new($opts, unpack('Q', pack('P', $ep)), unpack('Q', pack('P', $errp)));
+    my $engine = unpack('Q', $ep);
+    my $err = unpack('Q', $errp);
+    fh_error_free($err) if $err;
+    fh_options_free($opts) if $opts;
+    die "limit engine creation failed\n" unless $engine;
+    my $res = $self->_verify_with($engine, $bytes, 0);
+    fh_engine_free($engine);
+    return $res;
+}
+
+sub _verify_with {
+    my ($self, $engine, $bytes, $container) = @_;
     my $ffi = $self->{ffi};
-    my $container = $arg{container} // 0;
     my $rp = pack('Q', 0); my $errp = pack('Q', 0);
-    my $rc = fh_verify_bytes($self->{engine}, 1, $container, unpack('Q', pack('P', $bytes)), length($bytes),
+    my $rc = fh_verify_bytes($engine, 1, $container, unpack('Q', pack('P', $bytes)), length($bytes),
         unpack('Q', pack('P', $rp)), unpack('Q', pack('P', $errp)));
     my $err = unpack('Q', $errp);
     if ($rc != 0) {
@@ -528,6 +553,18 @@ eval {
         open my $fh, '<:raw', $fixture or die "read $fixture: $!";
         local $/; my $bytes = <$fh>; close $fh;
         $out{verify} = $m->verify($bytes, container => 6);
+    }
+    elsif ($mode eq 'fasta_gzip') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        my $gz = '';
+        gzip(\$bytes => \$gz) or die "gzip failed\n";
+        $out{verify} = $m->verify($gz);
+    }
+    elsif ($mode eq 'limit') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        $out{verify} = $m->verify_limit($bytes, 8);
     }
     elsif ($mode eq 'stream' || $mode eq 'stream_new_fail') {
         open my $fh, '<:raw', $fixture or die "read $fixture: $!";
@@ -768,6 +805,17 @@ record_check(name => 'installed wrong ABI refused', ok => ($ast->{kind} eq 'exit
 my ($est, $eout, $ev) = run_installed(mode => 'valid', fixture => $opt{fixture}, expect_engine => '0.0.0');
 ok($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/, 'installed wrong engine refused');
 record_check(name => 'installed wrong engine refused', ok => ($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/) ? 1 : 0, error => $ev->{error});
+
+my ($gzst, $gzout, $gzr) = run_installed(mode => 'fasta_gzip', fixture => $opt{fixture});
+my $gzok = $gzst->{kind} eq 'exit' && $gzst->{code} == 0
+    && ($gzr->{verify}{outcome} // -1) == 0 && ($gzr->{verify}{checksum_matches} // -1) == 1;
+ok($gzok, 'installed gzip FASTA valid');
+record_check(name => 'installed gzip FASTA valid', ok => $gzok ? 1 : 0, %{$gzr->{verify} || {}});
+
+my ($lmst, $lmout, $lmr) = run_installed(mode => 'limit', fixture => $opt{fixture});
+my $lmok = $lmst->{kind} eq 'exit' && $lmst->{code} == 0 && ($lmr->{verify}{outcome} // -1) == 3;
+ok($lmok, 'installed limit outcome is typed');
+record_check(name => 'installed limit outcome typed', ok => $lmok ? 1 : 0, %{$lmr->{verify} || {}});
 
 my ($sst, $sout, $sr) = run_installed(mode => 'stream', fixture => $opt{fixture});
 my $sv = $sr->{stream} || {};
