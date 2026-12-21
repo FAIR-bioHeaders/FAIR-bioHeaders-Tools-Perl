@@ -76,6 +76,8 @@ jobs:
           } | tee "$RUNNER_TEMP/abi07-identities.txt"
           cat "$RUNNER_TEMP/abi07-identities.txt" >> "$GITHUB_STEP_SUMMARY"
 
+      # The standalone probe's GFA/streaming extension lives in PR #23; the
+      # installed-distribution controls below cover GFA independently.
       - name: Standalone probe at ABI 0.7
         env:
           PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
@@ -83,7 +85,6 @@ jobs:
           perl scripts/ffi_fasta_verification.pl \
             --lib "$PWD/tools-src/target/debug/libfhcore.so" \
             --fixture "$PWD/tools-src/examples/fhgff3/genome.fhr.fasta" \
-            --gfa-fixture "$PWD/tools-src/examples/example.fhr.gfa" \
             --expect-abi-major "$EXPECT_ABI_MAJOR" \
             --expect-abi-minor "$EXPECT_ABI_MINOR" \
             --expect-engine "$EXPECT_ENGINE" \
