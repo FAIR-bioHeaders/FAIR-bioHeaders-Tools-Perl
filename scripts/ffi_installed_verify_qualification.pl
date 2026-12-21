@@ -97,6 +97,11 @@ my @GFA_CHECKS = (
     'installed non-UTF8 header invalid',
     'installed foreign container typed',
     'installed repeated calls stable',
+    'installed streaming valid',
+    'installed failed stream construction',
+    'installed failed stream feed',
+    'installed failed stream finish',
+    'installed stream error message survives free',
 );
 push @REQUIRED_CHECKS, @GFA_CHECKS if defined $opt{gfa_fixture};
 
@@ -275,6 +280,17 @@ sub _read_out {
     return substr($tmp, 0, $n);
 }
 
+sub _take_error {
+    my ($ffi, $err) = @_;
+    return { error_code => 0, error_message => '' } unless $err;
+    my $code = fh_error_code($err);
+    my ($pp, $np) = (pack('Q', 0), pack('Q', 0));
+    fh_error_message($err, unpack('Q', pack('P', $pp)), unpack('Q', pack('P', $np)));
+    my $message = _read_out($ffi, $pp, $np);
+    fh_error_free($err);
+    return { error_code => $code, error_message => $message };
+}
+
 sub new {
     my ($class, %arg) = @_;
     my $lib = $arg{lib} // '__LIB__';
@@ -297,6 +313,12 @@ sub new {
     $ffi->attach(fh_result_outcome => ['opaque'] => 'sint32');
     $ffi->attach(fh_result_checksum_matches => ['opaque', 'opaque'] => 'sint32');
     $ffi->attach(fh_result_provenance => ['opaque', 'sint32', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_stream_new => ['opaque', 'sint32', 'sint32', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_stream_feed => ['opaque', 'opaque', 'size_t', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_stream_finish => ['opaque', 'opaque', 'opaque'] => 'sint32');
+    $ffi->attach(fh_stream_free => ['opaque'] => 'void');
+    $ffi->attach(fh_error_code => ['opaque'] => 'sint32');
+    $ffi->attach(fh_error_message => ['opaque', 'opaque', 'opaque'] => 'sint32');
 
     my $got_abi = fh_abi_major() . '.' . fh_abi_minor();
     die "ABI mismatch: expected $expect_abi, got $got_abi\n" if $got_abi ne $expect_abi;
@@ -349,6 +371,71 @@ sub verify {
     my $bundle = $brc == 0 ? _read_out($ffi, $bp, $bn) : undef;
     fh_result_free($res);
     return { outcome => $outcome, checksum_matches => $tri, bundle => $bundle };
+}
+
+sub verify_stream {
+    my ($self, $bytes, %arg) = @_;
+    my $container = $arg{container} // 0;
+    my $chunk_size = $arg{chunk_size} // 97;
+    my $errp = pack('Q', 0);
+    my $sp = pack('Q', 0);
+    my $rc = fh_stream_new($self->{engine}, 1, $container, unpack('Q', pack('P', $sp)), unpack('Q', pack('P', $errp)));
+    my $err = unpack('Q', $errp);
+    if ($rc != 0 || $err) {
+        return { stage => 'new', %{ _take_error($self->{ffi}, $err) } };
+    }
+    my $stream = unpack('Q', $sp);
+    for (my $off = 0; $off < length $bytes; $off += $chunk_size) {
+        my $chunk = substr($bytes, $off, $chunk_size);
+        my $complete = pack('i', 0);
+        my $frc = fh_stream_feed($stream, unpack('Q', pack('P', $chunk)), length $chunk,
+            unpack('Q', pack('P', $complete)), unpack('Q', pack('P', $errp)));
+        $err = unpack('Q', $errp);
+        if ($frc != 0 || $err) {
+            my $e = _take_error($self->{ffi}, $err);
+            fh_stream_free($stream);
+            return { stage => 'feed', %$e };
+        }
+    }
+    my $rp = pack('Q', 0);
+    $rc = fh_stream_finish($stream, unpack('Q', pack('P', $rp)), unpack('Q', pack('P', $errp)));
+    $err = unpack('Q', $errp);
+    my $res = unpack('Q', $rp);
+    if ($rc != 0 || $err) {
+        my $e = _take_error($self->{ffi}, $err);
+        fh_result_free($res) if $res;
+        fh_stream_free($stream);
+        return { stage => 'finish', %$e };
+    }
+    my $outcome = fh_result_outcome($res);
+    my $trib = pack('i', 0);
+    my $trc = fh_result_checksum_matches($res, unpack('Q', pack('P', $trib)));
+    my $tri = unpack('i', $trib);
+    fh_result_free($res);
+    fh_stream_free($stream);
+    return { stage => 'ok', outcome => $outcome, checksum_matches => $tri, checksum_rc => $trc };
+}
+
+# Safe forced failures: the C ABI validates the NULL stream handle.
+sub forced_failure {
+    my ($self, $stage) = @_;
+    my $errp = pack('Q', 0);
+    my $rc;
+    if ($stage eq 'feed') {
+        my $complete = pack('i', 0);
+        $rc = fh_stream_feed(0, unpack('Q', pack('P', 'x')), 1,
+            unpack('Q', pack('P', $complete)), unpack('Q', pack('P', $errp)));
+    }
+    elsif ($stage eq 'finish') {
+        my $rp = pack('Q', 0);
+        $rc = fh_stream_finish(0, unpack('Q', pack('P', $rp)), unpack('Q', pack('P', $errp)));
+    }
+    else {
+        return { stage => $stage, rc => -1, error_code => -1, error_message => 'unknown stage' };
+    }
+    my $err = unpack('Q', $errp);
+    my $e = _take_error($self->{ffi}, $err);
+    return { stage => $stage, rc => $rc, %$e };
 }
 
 sub DESTROY {
@@ -427,6 +514,15 @@ eval {
         open my $fh, '<:raw', $fixture or die "read $fixture: $!";
         local $/; my $bytes = <$fh>; close $fh;
         $out{verify} = $m->verify($bytes, container => 6);
+    }
+    elsif ($mode eq 'stream' || $mode eq 'stream_new_fail') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        $out{stream} = $mode eq 'stream' ? $m->verify_stream($bytes)
+                                        : $m->verify_stream($bytes, container => 999);
+    }
+    elsif ($mode eq 'stream_feed_fail' || $mode eq 'stream_finish_fail') {
+        $out{stream} = $m->forced_failure($mode eq 'stream_feed_fail' ? 'feed' : 'finish');
     }
     elsif ($mode eq 'repeat') {
         open my $fh, '<:raw', $fixture or die "read $fixture: $!";
@@ -629,6 +725,40 @@ record_check(name => 'installed wrong ABI refused', ok => ($ast->{kind} eq 'exit
 my ($est, $eout, $ev) = run_installed(mode => 'valid', fixture => $opt{fixture}, expect_engine => '0.0.0');
 ok($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/, 'installed wrong engine refused');
 record_check(name => 'installed wrong engine refused', ok => ($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/) ? 1 : 0, error => $ev->{error});
+
+my ($sst, $sout, $sr) = run_installed(mode => 'stream', fixture => $opt{fixture});
+my $sv = $sr->{stream} || {};
+my $sok = $sst->{kind} eq 'exit' && $sst->{code} == 0
+    && ($sv->{stage} // '') eq 'ok' && ($sv->{outcome} // -1) == 0
+    && ($sv->{checksum_matches} // -1) == 1 && ($sv->{checksum_rc} // -1) == 0;
+ok($sok, 'installed streaming verification valid');
+record_check(name => 'installed streaming valid', ok => $sok ? 1 : 0, %$sv);
+
+my ($nst, $nout, $nr) = run_installed(mode => 'stream_new_fail', fixture => $opt{fixture});
+my $nv = $nr->{stream} || {};
+my $nok = $nst->{kind} eq 'exit' && $nst->{code} == 0 && ($nv->{stage} // '') eq 'new'
+    && ($nv->{error_code} // 0) != 0 && length($nv->{error_message} // '');
+ok($nok, 'installed failed stream construction is typed');
+record_check(name => 'installed failed stream construction', ok => $nok ? 1 : 0, %$nv);
+
+my ($fst, $fout, $fr) = run_installed(mode => 'stream_feed_fail', fixture => $opt{fixture});
+my $fv = $fr->{stream} || {};
+my $fok = $fst->{kind} eq 'exit' && $fst->{code} == 0 && ($fv->{stage} // '') eq 'feed'
+    && ($fv->{error_code} // 0) != 0 && length($fv->{error_message} // '');
+ok($fok, 'installed failed stream feed is typed');
+record_check(name => 'installed failed stream feed', ok => $fok ? 1 : 0, %$fv);
+
+my ($xst, $xout, $xr) = run_installed(mode => 'stream_finish_fail', fixture => $opt{fixture});
+my $xv = $xr->{stream} || {};
+my $xok = $xst->{kind} eq 'exit' && $xst->{code} == 0 && ($xv->{stage} // '') eq 'finish'
+    && ($xv->{error_code} // 0) != 0 && length($xv->{error_message} // '');
+ok($xok, 'installed failed stream finish is typed');
+record_check(name => 'installed failed stream finish', ok => $xok ? 1 : 0, %$xv);
+
+my $lok = length($xv->{error_message} // '') > 0;
+ok($lok, 'copied stream error message survives the C error free');
+record_check(name => 'installed stream error message survives free', ok => $lok ? 1 : 0,
+    message => $xv->{error_message});
 
 if (defined $opt{gfa_fixture}) {
     my ($gst, $gout, $g) = run_installed(mode => 'gfa', gfa => $opt{gfa_fixture}, fixture => $opt{fixture});
