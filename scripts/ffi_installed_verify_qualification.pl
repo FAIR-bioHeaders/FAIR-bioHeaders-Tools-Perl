@@ -66,6 +66,7 @@ my @REQUIRED_CHECKS = (
     'injected configure failure detected',
     'injected build failure detected',
     'injected install failure detected',
+    'interrupted install detected (signal)',
     'upgrade replaced installed module',
     'installed module loads outside checkout',
     'installed ABI/engine identity',
@@ -185,9 +186,17 @@ sub discover_candidate {
     return { ok => 1, path => $abs, basename => $base, sha256 => sha256_file($abs), size => -s $abs };
 }
 
-# Run a command without a shell; classify the raw wait status.
-sub run_cmd {
-    my (@cmd) = @_;
+# Classify a raw wait status: exit, signal or wait error.
+sub classify_wait_status {
+    my ($raw, $err) = @_;
+    return { kind => 'wait-error', detail => defined $err ? "$err" : 'unknown' } if !defined $raw || $raw == -1;
+    my $signal = $raw & 127;
+    return { kind => 'signal', signal => $signal, core => ($raw & 128) ? 1 : 0 } if $signal;
+    return { kind => 'exit', code => $raw >> 8 };
+}
+
+sub _run_child {
+    my ($on_started, @cmd) = @_;
     my $pid = open(my $fh, '-|');
     die "fork: $!" unless defined $pid;
     if (!$pid) {
@@ -195,15 +204,20 @@ sub run_cmd {
         exec @cmd;
         exit 127;
     }
+    $on_started->($pid) if $on_started;
     local $/;
     my $out = <$fh>;
     close $fh;
-    my $raw = $?;
-    my $st;
-    if ($raw == -1) { $st = { kind => 'wait-error', detail => "$!" }; }
-    elsif ($raw & 127) { $st = { kind => 'signal', signal => ($raw & 127), core => ($raw & 128) ? 1 : 0 }; }
-    else { $st = { kind => 'exit', code => $raw >> 8 }; }
+    my $st = classify_wait_status($?, $!);
     return ($st, defined $out ? $out : '');
+}
+
+sub run_cmd { return _run_child(undef, @_) }
+
+# Start a command, signal it after DELAY seconds, and keep the raw status.
+sub run_cmd_interrupted {
+    my ($delay, @cmd) = @_;
+    return _run_child(sub { my ($pid) = @_; select undef, undef, undef, $delay; kill 'TERM', $pid; }, @cmd);
 }
 
 sub status_label {
@@ -668,6 +682,35 @@ use ExtUtils::MakeMaker;
 WriteMakefile(NAME => 'Local::FHCoreInstalled', VERSION_FROM => 'lib/Local/FHCoreInstalled.pm');
 sub MY::postamble { "install :: injected_fail\ninjected_fail :\n\t\$(NOECHO) false\n" }
 CTRL
+
+# A real interruption: the install process is signalled while it is running.
+{
+    my $dir = File::Spec->catdir($tmp, 'control-interrupted');
+    my $cbase = File::Spec->catdir($tmp, 'control-base-interrupted');
+    make_path(File::Spec->catdir($dir, 'lib', 'Local'), $cbase);
+    write_file(File::Spec->catfile($dir, 'lib', 'Local', 'FHCoreInstalled.pm'), $control_module);
+    write_file(File::Spec->catfile($dir, 'Makefile.PL'), <<'CTRL');
+use strict;
+use warnings;
+use ExtUtils::MakeMaker;
+WriteMakefile(NAME => 'Local::FHCoreInstalled', VERSION_FROM => 'lib/Local/FHCoreInstalled.pm');
+sub MY::postamble {
+    "install :: slow_interrupt\nslow_interrupt :\n\t\$(NOECHO) \$(MKPATH) \$(DESTINSTALLARCHLIB)/Local\n\t\$(NOECHO) \$(CP) lib/Local/FHCoreInstalled.pm \$(DESTINSTALLARCHLIB)/Local/FHCoreInstalled.pm\n\t\$(NOECHO) sleep 10\n"
+}
+CTRL
+    my $cwd = getcwd();
+    chdir $dir or die "chdir $dir: $!";
+    my ($cfg) = run_cmd($^X, 'Makefile.PL', "INSTALL_BASE=$cbase");
+    die "interrupted control configure failed\n" unless $cfg->{kind} eq 'exit' && $cfg->{code} == 0;
+    my ($mk) = run_cmd('make');
+    die "interrupted control build failed\n" unless $mk->{kind} eq 'exit' && $mk->{code} == 0;
+    my ($ins, $iout) = run_cmd_interrupted(0.5, 'make', 'install');
+    chdir $cwd or die "chdir $cwd: $!";
+    my $interrupted = $ins->{kind} eq 'signal' && $ins->{signal} == 15;
+    ok($interrupted, 'interrupted install is classified as a signal, not success');
+    record_check(name => 'interrupted install detected (signal)', ok => $interrupted ? 1 : 0,
+        status => status_label($ins));
+}
 
 # Snapshot the v1 install for rollback.
 my $snapshot = File::Spec->catfile($tmp, 'v1-snapshot.tar');
