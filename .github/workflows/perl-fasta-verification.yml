@@ -13,6 +13,7 @@ on:
       - 't/fasta-verification-controls.t'
       - 't/installed-verify-controls.t'
       - '.github/workflows/perl-fasta-verification.yml'
+      - '.github/workflows/perl-abi07-candidate.yml'
   push:
     branches: [licensing-guidance-perl]
     paths:
@@ -21,6 +22,7 @@ on:
       - 't/fasta-verification-controls.t'
       - 't/installed-verify-controls.t'
       - '.github/workflows/perl-fasta-verification.yml'
+      - '.github/workflows/perl-abi07-candidate.yml'
   workflow_dispatch:
 
 permissions:

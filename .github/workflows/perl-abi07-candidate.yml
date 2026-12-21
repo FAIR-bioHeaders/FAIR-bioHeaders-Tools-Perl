@@ -1,0 +1,119 @@
+name: Perl ABI 0.7 candidate (disposable)
+
+# Separate disposable candidate for core-v0.10.0. It does NOT change the
+# accepted ABI 0.6 pin: no file in the repository is repinned, and this
+# workflow is dispatch-only so it never substitutes for the 0.6 job.
+# Native Perl + Rust only (no Python).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tools_commit:
+        description: Tools commit to qualify (default core-v0.10.0)
+        required: false
+        default: e58c81895ffdd6023319286974bd65a605187b1e
+
+permissions:
+  contents: read
+
+jobs:
+  abi07-candidate:
+    name: ABI 0.7 candidate (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TOOLS_COMMIT: ${{ inputs.tools_commit }}
+      EXPECT_ABI_MAJOR: "0"
+      EXPECT_ABI_MINOR: "7"
+      EXPECT_ENGINE: "0.10.0"
+    steps:
+      - name: Checkout Perl repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout pinned Tools source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: ${{ inputs.tools_commit }}
+          path: tools-src
+
+      - name: Verify pinned Tools identity
+        run: test "$(git -C tools-src rev-parse HEAD)" = "$TOOLS_COMMIT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, immutable SHA
+        with:
+          toolchain: 1.100.0
+
+      - name: Install Perl FFI::Platypus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpanminus libffi-dev
+          cpanm --notest --local-lib-contained perl-local FFI::Platypus
+
+      - name: Build exact libfhcore (ABI 0.7)
+        working-directory: tools-src
+        run: |
+          cargo build --locked -p fair-bioheaders-tools-capi --lib
+          test -f target/debug/libfhcore.so
+
+      - name: Record candidate digests
+        run: |
+          lib=tools-src/target/debug/libfhcore.so
+          header=tools-src/crates/fair-bioheaders-tools-capi/include/fhcore.h
+          fasta=tools-src/examples/fhgff3/genome.fhr.fasta
+          gfa=tools-src/examples/example.fhr.gfa
+          {
+            echo "engine_source=$TOOLS_COMMIT"
+            echo "expected_abi=$EXPECT_ABI_MAJOR.$EXPECT_ABI_MINOR engine=$EXPECT_ENGINE"
+            sha256sum "$lib" "$header" "$fasta" "$gfa"
+            echo "engine_wheel_package_digest=NOT_RUN (no 0.10.0 wheel built or installed in this candidate)"
+            echo "historical_abi06_libfhcore_sha256=ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de (distinct; not reused)"
+          } | tee "$RUNNER_TEMP/abi07-identities.txt"
+          cat "$RUNNER_TEMP/abi07-identities.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Standalone probe at ABI 0.7
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/tools-src/target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src/examples/fhgff3/genome.fhr.fasta" \
+            --gfa-fixture "$PWD/tools-src/examples/example.fhr.gfa" \
+            --expect-abi-major "$EXPECT_ABI_MAJOR" \
+            --expect-abi-minor "$EXPECT_ABI_MINOR" \
+            --expect-engine "$EXPECT_ENGINE" \
+            --receipt "$RUNNER_TEMP/abi07-probe-receipt.json"
+          jq -e '.status=="PASS" and .tests.required_checks_ok==1' "$RUNNER_TEMP/abi07-probe-receipt.json"
+          jq '{status, artifact_sha256:.artifact.sha256, fixture_sha256:.fixture.sha256, gfa_fixture_sha256:.gfa_fixture.sha256, tests}' \
+            "$RUNNER_TEMP/abi07-probe-receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Installed-distribution controls at ABI 0.7
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+          FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
+          FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_GFA_FIXTURE: ${{ github.workspace }}/tools-src/examples/example.fhr.gfa
+          FHCORE_EXPECT_ABI_MAJOR: "0"
+          FHCORE_EXPECT_ABI_MINOR: "7"
+          FHCORE_EXPECT_ENGINE: "0.10.0"
+          FHCORE_REQUIRE_INSTALLED_VERIFY: "1"
+          FHCORE_REQUIRE_NETWORK_ISOLATION: "1"
+        run: prove -v t/installed-verify-controls.t
+
+      - name: Forward version incompatibility (0.6 expectations, 0.7 library)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          set +e
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/tools-src/target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+            > "$RUNNER_TEMP/forward.log" 2>&1
+          rc=$?
+          set -e
+          grep -q 'Bail out!.*candidate ABI does not match expected identity' "$RUNNER_TEMP/forward.log"
+          test "$rc" -ne 0
+          echo "forward refusal exit=$rc (expected nonzero)"
+          echo "reverse direction (0.7 expectations against a 0.6 library) is NOT_RUN in this job: only the 0.7 artifact is built. The recorded 0.6/0.7 darwin receipts cover it."

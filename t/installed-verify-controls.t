@@ -11,6 +11,11 @@ use JSON::PP;
 
 my $script = 'scripts/ffi_installed_verify_qualification.pl';
 my $perl = $^X;
+my @identity = (
+    '--expect-abi-major', defined $ENV{FHCORE_EXPECT_ABI_MAJOR} ? $ENV{FHCORE_EXPECT_ABI_MAJOR} : 0,
+    '--expect-abi-minor', defined $ENV{FHCORE_EXPECT_ABI_MINOR} ? $ENV{FHCORE_EXPECT_ABI_MINOR} : 6,
+    '--expect-engine', defined $ENV{FHCORE_EXPECT_ENGINE} ? $ENV{FHCORE_EXPECT_ENGINE} : '0.6.0',
+);
 
 sub classify_wait_status {
     my ($raw, $err) = @_;
@@ -44,8 +49,7 @@ is($st->{kind}, 'exit', 'missing args: normal exit');
 isnt($st->{code}, 0, 'missing args: nonzero');
 like($out, qr/missing required --lib/, 'missing --lib is reported');
 
-($st, $out) = run_script('--lib', '/no/such/libfhcore.so', '--fixture', 'AGENTS.md',
-    '--expect-abi-major', 0, '--expect-abi-minor', 6, '--expect-engine', '0.6.0');
+($st, $out) = run_script('--lib', '/no/such/libfhcore.so', '--fixture', 'AGENTS.md', @identity);
 is($st->{kind}, 'exit', 'nonexistent library: normal exit');
 isnt($st->{code}, 0, 'nonexistent library: nonzero');
 like($out, qr/path does not resolve|not a regular file/, 'nonexistent library is refused by discovery');
@@ -66,8 +70,7 @@ my $tmp = tempdir(CLEANUP => 1);
 my $receipt = "$tmp/receipt.json";
 my @gfa = $ENV{FHCORE_GFA_FIXTURE} ? ('--gfa-fixture', $ENV{FHCORE_GFA_FIXTURE}) : ();
 
-($st, $out) = run_script('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture,
-    '--expect-abi-major', 0, '--expect-abi-minor', 6, '--expect-engine', '0.6.0',
+($st, $out) = run_script('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture, @identity,
     @gfa, '--receipt', $receipt);
 is($st->{kind}, 'exit', 'installed qualification: normal exit');
 is($st->{code}, 0, 'installed qualification exits 0') or diag($out);
@@ -82,7 +85,7 @@ if (-s $receipt) {
 }
 
 ($st, $out) = run_script('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture,
-    '--expect-abi-major', 0, '--expect-abi-minor', 99, '--expect-engine', '0.6.0');
+    '--expect-abi-major', $identity[1], '--expect-abi-minor', 99, '--expect-engine', $identity[5]);
 is($st->{kind}, 'exit', 'wrong ABI: normal exit');
 isnt($st->{code}, 0, 'wrong ABI: nonzero');
 
