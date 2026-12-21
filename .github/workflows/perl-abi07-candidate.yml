@@ -12,6 +12,10 @@ on:
         description: Tools commit to qualify (default core-v0.10.0)
         required: false
         default: e58c81895ffdd6023319286974bd65a605187b1e
+  push:
+    # A dispatch-only workflow cannot be dispatched until it is on the
+    # default branch; a push to this dedicated ref runs the same candidate.
+    branches: [abi07-candidate]
 
 permissions:
   contents: read
@@ -22,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      TOOLS_COMMIT: ${{ inputs.tools_commit }}
+      TOOLS_COMMIT: ${{ inputs.tools_commit || 'e58c81895ffdd6023319286974bd65a605187b1e' }}
       EXPECT_ABI_MAJOR: "0"
       EXPECT_ABI_MINOR: "7"
       EXPECT_ENGINE: "0.10.0"
