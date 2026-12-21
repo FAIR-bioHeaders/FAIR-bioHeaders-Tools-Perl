@@ -221,7 +221,7 @@ sub isolation_prefix {
     return;
 }
 
-my $ISOLATION = isolation_prefix();
+my $ISOLATION = $ENV{FHCORE_DISABLE_NETWORK_ISOLATION} ? undef : isolation_prefix();
 sub isolate {
     my (@cmd) = @_;
     return @cmd unless $ISOLATION;
@@ -532,11 +532,11 @@ sub run_installed {
     return ($st, $out, $parsed);
 }
 
-subtest 'network isolation control' => sub {
-    if (!$ISOLATION) {
-        note('network isolation unavailable; no isolation checks recorded');
-        return;
-    }
+if (!$ISOLATION) {
+    note('network isolation unavailable on this host; no isolation checks recorded (NOT_RUN)');
+}
+else {
+    subtest 'network isolation control' => sub {
     my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1)
         or die "cannot listen: $!";
     my $port = $server->sockport;
@@ -549,7 +549,8 @@ subtest 'network isolation control' => sub {
     is($inside, 0, 'isolated connect is denied');
     record_check(name => 'network isolation: outside connect succeeds', ok => $outside ? 1 : 0);
     record_check(name => 'network isolation: isolated connect denied', ok => !$inside ? 1 : 0);
-};
+    };
+}
 
 install_version('1.0');
 pass('disposable distribution installed expected native library');
