@@ -64,10 +64,11 @@ if (!$ENV{FHCORE_LIB}) {
 my $fixture = $ENV{FHCORE_FIXTURE} or fail('FHCORE_FIXTURE is required with FHCORE_LIB');
 my $tmp = tempdir(CLEANUP => 1);
 my $receipt = "$tmp/receipt.json";
+my @gfa = $ENV{FHCORE_GFA_FIXTURE} ? ('--gfa-fixture', $ENV{FHCORE_GFA_FIXTURE}) : ();
 
 ($st, $out) = run_script('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture,
     '--expect-abi-major', 0, '--expect-abi-minor', 6, '--expect-engine', '0.6.0',
-    '--receipt', $receipt);
+    @gfa, '--receipt', $receipt);
 is($st->{kind}, 'exit', 'installed qualification: normal exit');
 is($st->{code}, 0, 'installed qualification exits 0') or diag($out);
 ok(-s $receipt, 'receipt written');

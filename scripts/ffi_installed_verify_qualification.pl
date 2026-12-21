@@ -35,6 +35,7 @@ my %opt;
 GetOptions(
     'lib=s'              => \$opt{lib},
     'fixture=s'          => \$opt{fixture},
+    'gfa-fixture=s'      => \$opt{gfa_fixture},
     'expect-abi-major=i' => \$opt{expect_abi_major},
     'expect-abi-minor=i' => \$opt{expect_abi_minor},
     'expect-engine=s'    => \$opt{expect_engine},
@@ -81,6 +82,15 @@ my @REQUIRED_CHECKS = (
     'non-zero checks executed',
     'required checks satisfied',
 );
+my @GFA_CHECKS = (
+    'installed GFA plain valid',
+    'installed GFA gzip valid',
+    'installed NUL transport typed',
+    'installed non-UTF8 header invalid',
+    'installed foreign container typed',
+    'installed repeated calls stable',
+);
+push @REQUIRED_CHECKS, @GFA_CHECKS if defined $opt{gfa_fixture};
 
 my $receipt = {
     kind => 'perl-installed-verify-qualification',
@@ -204,6 +214,9 @@ $receipt->{artifact} = {
     expected_engine => $opt{expect_engine},
 };
 $receipt->{fixture} = { path => $opt{fixture}, sha256 => $fixture_sha, size => length $fixture_bytes };
+if (defined $opt{gfa_fixture}) {
+    $receipt->{gfa_fixture} = { path => $opt{gfa_fixture}, sha256 => sha256_file($opt{gfa_fixture}), size => -s $opt{gfa_fixture} };
+}
 
 my $abi = "$opt{expect_abi_major}.$opt{expect_abi_minor}";
 my $tmp = tempdir('perl-installed-verify-XXXXXXXX', DIR => File::Spec->tmpdir, CLEANUP => !$opt{keep});
@@ -286,10 +299,11 @@ sub identity {
 }
 
 sub verify {
-    my ($self, $bytes) = @_;
+    my ($self, $bytes, %arg) = @_;
     my $ffi = $self->{ffi};
+    my $container = $arg{container} // 0;
     my $rp = pack('Q', 0); my $errp = pack('Q', 0);
-    my $rc = fh_verify_bytes($self->{engine}, 1, 0, unpack('Q', pack('P', $bytes)), length($bytes),
+    my $rc = fh_verify_bytes($self->{engine}, 1, $container, unpack('Q', pack('P', $bytes)), length($bytes),
         unpack('Q', pack('P', $rp)), unpack('Q', pack('P', $errp)));
     my $err = unpack('Q', $errp);
     if ($rc != 0) {
@@ -338,6 +352,7 @@ my $INSTALLED_TEST = <<'IT';
 use strict;
 use warnings;
 use JSON::PP;
+use IO::Compress::Gzip qw(gzip);
 use Local::FHCoreInstalled;
 
 my %arg;
@@ -362,6 +377,33 @@ eval {
             substr($bytes, $nl + 1, 1) = substr($bytes, $nl + 1, 1) eq 'A' ? 'C' : 'A';
         }
         $out{verify} = $m->verify($bytes);
+    }
+    elsif ($mode eq 'gfa' || $mode eq 'gfa_gzip') {
+        open my $gfh, '<:raw', $arg{gfa} or die "read $arg{gfa}: $!";
+        local $/; my $gfa = <$gfh>; close $gfh;
+        if ($mode eq 'gfa_gzip') {
+            my $gz = '';
+            gzip(\$gfa => \$gz) or die "gzip failed\n";
+            $gfa = $gz;
+        }
+        $out{verify} = $m->verify($gfa);
+    }
+    elsif ($mode eq 'nul' || $mode eq 'nonutf8') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        if ($mode eq 'nul') { $bytes =~ s/(\n[ACGTN]+)/$1\0/ or die "no sequence line\n"; }
+        else { $bytes =~ s/(;~genome: )/$1\xff/ or die "no genome line\n"; }
+        $out{verify} = $m->verify($bytes);
+    }
+    elsif ($mode eq 'foreign') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        $out{verify} = $m->verify($bytes, container => 6);
+    }
+    elsif ($mode eq 'repeat') {
+        open my $fh, '<:raw', $fixture or die "read $fixture: $!";
+        local $/; my $bytes = <$fh>; close $fh;
+        $out{repeat} = [ map { $m->verify($bytes) } 1 .. 3 ];
     }
     1;
 } or do { $out{error} = "$@" };
@@ -517,6 +559,43 @@ record_check(name => 'installed wrong ABI refused', ok => ($ast->{kind} eq 'exit
 my ($est, $eout, $ev) = run_installed(mode => 'valid', fixture => $opt{fixture}, expect_engine => '0.0.0');
 ok($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/, 'installed wrong engine refused');
 record_check(name => 'installed wrong engine refused', ok => ($est->{kind} eq 'exit' && $est->{code} != 0 && ($ev->{error} // '') =~ /engine mismatch/) ? 1 : 0, error => $ev->{error});
+
+if (defined $opt{gfa_fixture}) {
+    my ($gst, $gout, $g) = run_installed(mode => 'gfa', gfa => $opt{gfa_fixture}, fixture => $opt{fixture});
+    my $gok = $gst->{kind} eq 'exit' && $gst->{code} == 0
+        && ($g->{verify}{outcome} // -1) == 0 && ($g->{verify}{checksum_matches} // -1) == 1;
+    ok($gok, 'installed plain GFA valid') or diag($gout);
+    record_check(name => 'installed GFA plain valid', ok => $gok ? 1 : 0, %{$g->{verify} || {}});
+
+    my ($zst, $zout, $z) = run_installed(mode => 'gfa_gzip', gfa => $opt{gfa_fixture}, fixture => $opt{fixture});
+    my $zok = $zst->{kind} eq 'exit' && $zst->{code} == 0
+        && ($z->{verify}{outcome} // -1) == 0 && ($z->{verify}{checksum_matches} // -1) == 1;
+    ok($zok, 'installed gzip GFA valid') or diag($zout);
+    record_check(name => 'installed GFA gzip valid', ok => $zok ? 1 : 0, %{$z->{verify} || {}});
+
+    my ($nst, $nout, $n) = run_installed(mode => 'nul', fixture => $opt{fixture});
+    my $nok = $nst->{kind} eq 'exit' && $nst->{code} == 0 && ($n->{verify}{outcome} // -1) >= 0;
+    ok($nok, 'installed NUL transport has a typed outcome');
+    record_check(name => 'installed NUL transport typed', ok => $nok ? 1 : 0, %{$n->{verify} || {}});
+
+    my ($ust, $uout, $u) = run_installed(mode => 'nonutf8', fixture => $opt{fixture});
+    my $uok = $ust->{kind} eq 'exit' && $ust->{code} == 0 && ($u->{verify}{outcome} // -1) == 1;
+    ok($uok, 'installed non-UTF8 header is invalid');
+    record_check(name => 'installed non-UTF8 header invalid', ok => $uok ? 1 : 0, %{$u->{verify} || {}});
+
+    my ($fst, $fout, $f) = run_installed(mode => 'foreign', fixture => $opt{fixture});
+    my $fo = $f->{verify}{outcome} // -1;
+    my $fok = $fst->{kind} eq 'exit' && $fst->{code} == 0 && ($fo == 1 || $fo == 2);
+    ok($fok, 'installed foreign container has a typed outcome');
+    record_check(name => 'installed foreign container typed', ok => $fok ? 1 : 0, outcome => $fo);
+
+    my ($rst, $rout, $rr) = run_installed(mode => 'repeat', fixture => $opt{fixture});
+    my @rep = @{$rr->{repeat} || []};
+    my $rok = $rst->{kind} eq 'exit' && $rst->{code} == 0 && @rep == 3
+        && !grep { ($_->{outcome} // -1) != ($rep[0]{outcome} // -2) || ($_->{checksum_matches} // -1) != ($rep[0]{checksum_matches} // -2) } @rep;
+    ok($rok, 'installed repeated calls are stable');
+    record_check(name => 'installed repeated calls stable', ok => $rok ? 1 : 0, outcomes => [map { $_->{outcome} } @rep]);
+}
 
 # Reinstall v2, then roll back to the saved v1 tree.
 install_version('2.0');

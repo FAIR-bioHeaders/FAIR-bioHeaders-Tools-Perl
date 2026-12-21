@@ -90,6 +90,7 @@ jobs:
           PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
           FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
           FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_GFA_FIXTURE: ${{ github.workspace }}/tools-src/examples/example.fhr.gfa
           FHCORE_REQUIRE_INSTALLED_VERIFY: "1"
         run: prove -v t/installed-verify-controls.t
 
