@@ -237,11 +237,11 @@ pre-existing or infrastructure-only without evidence.
 
 - Use native Perl and Rust tooling. No Python infrastructure.
 - The bounded checks are `perl -c` on the scripts, `prove` on
-  `t/qualification-controls.t`, `t/documentation.t` and
-  `t/fasta-verification-controls.t`,
+  `t/qualification-controls.t`, `t/documentation.t`,
+  `t/fasta-verification-controls.t`, `t/required-check-accounting.t` and
   `t/installed-verify-controls.t`, the loader qualification, its fail-closed
-  negative controls, the Cargo-dist fixture qualification and the FASTA
-  verification probe (`scripts/ffi_fasta_verification.pl`). Read the workflows
+  negative controls, the Cargo-dist fixture qualification and the FASTA/
+  GFA/streaming verification probe (`scripts/ffi_fasta_verification.pl`). Read the workflows
   for exact pinned identities and environments.
 - Record the measured environment (`perl -V`, OS/CPU/libc, Rust/cargo versions,
   target triple, artifact hash) with any result. Do not generalize one platform's
