@@ -12,6 +12,14 @@ use Digest::SHA qw(sha256_hex);
 
 my $script = 'scripts/ffi_fasta_verification.pl';
 my $perl = $^X;
+open my $probe_fh, '<', $script or die "open $script: $!";
+my $probe_source = do { local $/; <$probe_fh> };
+close $probe_fh;
+my ($stream_step_sub) = $probe_source =~ /(sub stream_step_ok \{.*?\n\})/s;
+die 'stream_step_ok not found' unless $stream_step_sub;
+eval $stream_step_sub;
+die $@ if $@;
+
 my @identity = (
     '--expect-abi-major', defined $ENV{FHCORE_EXPECT_ABI_MAJOR} ? $ENV{FHCORE_EXPECT_ABI_MAJOR} : 0,
     '--expect-abi-minor', defined $ENV{FHCORE_EXPECT_ABI_MINOR} ? $ENV{FHCORE_EXPECT_ABI_MINOR} : 6,
@@ -61,6 +69,15 @@ sub is_exit_nonzero {
     isnt($st->{code}, 0, "$label: nonzero exit");
 }
 
+# Stream-control controls: a failed step or a missing handle cannot be accepted.
+ok(stream_step_ok(0, 1, 0), 'successful stream step is accepted');
+ok(!stream_step_ok(1, 1, 0), 'failed construction/feed/finish rc is rejected');
+ok(!stream_step_ok(0, 0, 0), 'missing stream handle or result is rejected');
+ok(!stream_step_ok(0, 1, 1), 'error handle is rejected');
+like($probe_source, qr/'streaming: new succeeds'/, 'stream construction is a required check');
+like($probe_source, qr/'streaming: feed succeeds'/, 'stream feed is a required check');
+like($probe_source, qr/'streaming: finish succeeds'/, 'stream completion is a required check');
+
 # Status-classification controls: crashes and wait errors cannot look like success.
 is(status_label(classify_wait_status(0)), 'exit:0', 'success status is exit 0');
 is(status_label(classify_wait_status(7 << 8)), 'exit:7', 'normal failure is exit 7');
@@ -99,8 +116,9 @@ if (!$ENV{FHCORE_LIB}) {
 my $fixture = $ENV{FHCORE_FIXTURE} or fail('FHCORE_FIXTURE is required with FHCORE_LIB');
 my $tmp = tempdir(CLEANUP => 1);
 my $receipt = $ENV{FHCORE_RECEIPT} || "$tmp/receipt.json";
+my @gfa = $ENV{FHCORE_GFA_FIXTURE} ? ('--gfa-fixture', $ENV{FHCORE_GFA_FIXTURE}) : ();
 
-($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture, @identity, '--receipt', $receipt);
+($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture, @gfa, @identity, '--receipt', $receipt);
 is($st->{kind}, 'exit', 'fixture verification: normal exit');
 is($st->{code}, 0, 'accepted ABI fixture verification exits 0') or diag($out);
 ok(-s $receipt, 'receipt written');
@@ -113,6 +131,9 @@ if (-s $receipt) {
     is($r->{tests}{required_checks_ok}, 1, 'required checks satisfied');
     is($r->{artifact}{sha256}, file_sha256($ENV{FHCORE_LIB}), 'receipt records the tested library hash');
     is($r->{fixture}{sha256}, file_sha256($fixture), 'receipt records the tested fixture hash');
+    if ($ENV{FHCORE_GFA_FIXTURE}) {
+        is($r->{gfa_fixture}{sha256}, file_sha256($ENV{FHCORE_GFA_FIXTURE}), 'receipt records the tested GFA fixture hash');
+    }
 }
 
 ($st, $out) = run_probe('--lib', $ENV{FHCORE_LIB}, '--fixture', $fixture,

@@ -16,8 +16,8 @@ and [`PLANNING_DOCS.md`](PLANNING_DOCS.md).
 | Production Perl module and POD | **Not present.** No `lib/`, no `Makefile.PL`/`Build.PL`, no `META.json`. | #1 |
 | Distribution name and CPAN namespace | **Unresolved.** Do not invent one. | #4 + maintainers |
 | PAUSE account, permissions and ownership | **Human-controlled.** No account creation or claim here. | Maintainers |
-| Installed-package acceptance across the promised matrix | **Partial.** Open PR #24 at `8ddf6e4` (CI green, not merged) exercises install-managed native placement, per-step gating, upgrade, rollback, corruption and refusal in a disposable distribution. No production package exists. | #2, #24 |
-| Offline/restricted-network install evidence | **Partial.** Vendored Cargo build is the accepted direction; OS-level network denial is NOT_RUN. | #2, #210 |
+| Installed-package acceptance across the promised matrix | **Partial.** [Perl #24](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/pull/24) merged as [`6874f2320`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/commit/6874f232073fc0c1fc24741ce1ebe6f4369d0aeb). It exercises install-managed native placement, per-step gating, upgrade, rollback, corruption and refusal in a disposable distribution. No production package exists. | #2, #24 |
+| Offline/restricted-network install evidence | **Partial.** The disposable harness verified OS-level network denial on Darwin. The separate Cargo-dist fixture has Cargo-offline evidence only. Production offline installation remains **NOT_RUN**. | #2, #210 |
 | Checksums, provenance and rollback owner for a release | **Not defined** for a real release. | #4 |
 | Licence and third-party notices in the distribution | **Prepared.** MPL-2.0 `LICENSE`; third-party inputs are fetched, not distributed here. | #4 |
 
@@ -64,7 +64,7 @@ Already qualified or specified:
 
 - `cargo build --locked` from the pinned engine commit (the Linux qualification job).
 - Cargo-offline build with vendored inputs in the Cargo-dist fixture; isolated `CARGO_HOME` and `CARGO_TARGET_DIR`.
-- The disposable harness at open PR #24 `8ddf6e4` (CI green, not merged) exercised exact-path discovery, ABI handshake, missing/corrupt-library refusal, install-managed library placement, separate configure/build/install gating, upgrade and rollback. Production installation remains **NOT_RUN**.
+- The [disposable harness](../scripts/ffi_installed_verify_qualification.pl) at [`f02f198`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/commit/f02f1986d1677fdcd276fffa826701f281304060) exercised exact-path discovery, ABI handshake, missing/corrupt-library refusal, install-managed library placement, separate configure/build/install gating, upgrade and rollback. The [ABI 0.6 run](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/actions/runs/51106614429) and [ABI 0.7 candidate](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl/actions/runs/51106594412) are separate. ABI 0.6 remains the qualification pin. Production installation remains **NOT_RUN**.
 - `MANIFEST`/`make disttest` and `cpanm` install of the real distribution: **NOT_RUN** (no release distribution).
 
 Still missing for a real CPAN candidate: `make disttest`, `cpanm --installdeps` / offline install of the release tarball, `META` validation, POD coverage, and a reproducible tarball digest.

@@ -23,6 +23,7 @@ use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 use File::Basename qw(basename);
 use Getopt::Long qw(GetOptions);
+use IO::Compress::Gzip qw(gzip);
 use JSON::PP;
 use Test::More;
 
@@ -30,6 +31,7 @@ my %opt;
 GetOptions(
     'lib=s'              => \$opt{lib},
     'fixture=s'          => \$opt{fixture},
+    'gfa-fixture=s'      => \$opt{gfa_fixture},
     'expect-abi-major=i' => \$opt{expect_abi_major},
     'expect-abi-minor=i' => \$opt{expect_abi_minor},
     'expect-engine=s'    => \$opt{expect_engine},
@@ -78,6 +80,24 @@ my @REQUIRED_CHECKS = (
     'non-zero checks executed',
     'required checks satisfied',
 );
+my @STREAM_CHECKS = (
+    'streaming: new succeeds',
+    'streaming: feed succeeds',
+    'streaming: finish succeeds',
+    'streaming: outcome matches one-shot',
+    'streaming: checksum matches',
+    'streaming: stream and result freed',
+);
+my @GFA_CHECKS = (
+    'gfa plain: outcome valid',
+    'gfa plain: checksum matches',
+    'gfa gzip: outcome valid',
+    'gfa gzip: checksum matches',
+    'gfa changed byte: outcome invalid',
+    'gfa changed byte: checksum mismatch',
+);
+push @REQUIRED_CHECKS, @STREAM_CHECKS;
+push @REQUIRED_CHECKS, @GFA_CHECKS if defined $opt{gfa_fixture};
 
 my $receipt = {
     kind => 'perl-ffi-fasta-verification',
@@ -159,6 +179,10 @@ BAIL_OUT('cannot continue without intended candidate') unless $cand->{ok};
 my $fixture_sha = sha256_file($opt{fixture});
 my $fixture_bytes = slurp_raw($opt{fixture});
 $receipt->{fixture} = { path => $opt{fixture}, sha256 => $fixture_sha, size => length $fixture_bytes };
+if (defined $opt{gfa_fixture}) {
+    my $gfa = slurp_raw($opt{gfa_fixture});
+    $receipt->{gfa_fixture} = { path => $opt{gfa_fixture}, sha256 => sha256_file($opt{gfa_fixture}), size => length $gfa };
+}
 $receipt->{artifact} = {
     path => $cand->{path}, basename => $cand->{basename}, sha256 => $cand->{sha256}, size => $cand->{size},
     expected_abi_major => $opt{expect_abi_major} + 0,
@@ -195,6 +219,10 @@ $ffi->attach(fh_result_selection => ['opaque', 'sint32', 'opaque', 'opaque'] => 
 $ffi->attach(fh_result_provenance => ['opaque', 'sint32', 'opaque', 'opaque'] => 'sint32');
 $ffi->attach(fh_result_diagnostic_count => ['opaque'] => 'size_t');
 $ffi->attach(fh_diag_text => ['opaque', 'size_t', 'sint32', 'opaque', 'opaque'] => 'sint32');
+$ffi->attach(fh_stream_new => ['opaque', 'sint32', 'sint32', 'opaque', 'opaque'] => 'sint32');
+$ffi->attach(fh_stream_feed => ['opaque', 'opaque', 'size_t', 'opaque', 'opaque'] => 'sint32');
+$ffi->attach(fh_stream_finish => ['opaque', 'opaque', 'opaque'] => 'sint32');
+$ffi->attach(fh_stream_free => ['opaque'] => 'void');
 
 use constant { FH_OP_VALIDATE => 0, FH_OP_VERIFY => 1, FH_C_AUTO => 0, FH_C_FASTA => 1, FH_C_METADATA_JSON => 6,
     FH_OUTCOME_VALID => 0, FH_OUTCOME_INVALID => 1, FH_OUTCOME_UNSUPPORTED => 2, FH_OUTCOME_LIMIT => 3,
@@ -268,6 +296,13 @@ sub to_octets {
     return $copy;
 }
 
+# A stream-control step is accepted only on a successful rc, a real
+# handle/result and no error handle.
+sub stream_step_ok {
+    my ($rc, $valid, $err) = @_;
+    return ($rc == 0 && $valid && !$err) ? 1 : 0;
+}
+
 sub verify_bytes {
     my ($eng, $op, $c, $data) = @_;
     my $octets = to_octets($data);
@@ -291,6 +326,7 @@ sub read_i32 {
 }
 
 my %results;
+my ($one_shot_outcome, $one_shot_tri);
 subtest 'valid FASTA bytes and file' => sub {
     my $r = verify_bytes($engine, FH_OP_VERIFY, FH_C_AUTO, $fixture_bytes);
     is($r->{rc}, 0, 'valid bytes rc OK') or diag('error code ' . ($r->{error} ? fh_error_code($r->{error}) : 'none'));
@@ -298,8 +334,10 @@ subtest 'valid FASTA bytes and file' => sub {
     my $outcome = fh_result_outcome($r->{result});
     is($outcome, FH_OUTCOME_VALID, 'outcome valid');
     record_check(name => 'valid bytes: outcome valid', ok => $outcome == FH_OUTCOME_VALID ? 1 : 0, outcome => $outcome);
+    $one_shot_outcome = $outcome;
 
     my ($trc, $tri) = read_i32(\&fh_result_checksum_matches, $r->{result});
+    $one_shot_tri = $tri;
     is($trc, 0, 'checksum tri rc OK');
     is($tri, 1, 'checksum matched');
     record_check(name => 'valid bytes: checksum matches', ok => ($trc == 0 && $tri == 1) ? 1 : 0, tri => $tri);
@@ -432,6 +470,107 @@ subtest 'limit outcome' => sub {
     fh_options_free($lo) if $lo;
 };
 
+
+subtest 'streaming FASTA matches one-shot' => sub {
+    my $sp = ptr_buf(); my $errp = ptr_buf();
+    my $check_step = sub {
+        my ($name, $rc, $valid) = @_;
+        my $err = deref_ptr($errp);
+        my $code = $err ? fh_error_code($err) : undef;
+        fh_error_free($err) if $err;
+        $errp = ptr_buf();
+        my $ok = stream_step_ok($rc, $valid, $err);
+        ok($ok, "streaming $name succeeds") or diag("rc=$rc; error code=" . ($code // 'none'));
+        record_check(name => "streaming: $name succeeds", ok => $ok ? 1 : 0,
+            rc => $rc, error_code => $code);
+        return $ok;
+    };
+    my $rc = fh_stream_new($engine, FH_OP_VERIFY, FH_C_AUTO, buf_ptr($sp), buf_ptr($errp));
+    my $stream = deref_ptr($sp);
+    if (!$check_step->('new', $rc, $stream)) {
+        fh_stream_free($stream) if $stream;
+        return;
+    }
+    my $feed_rc = 0;
+    for (my $off = 0; $off < length $fixture_bytes; $off += 97) {
+        my $chunk = substr($fixture_bytes, $off, 97);
+        my $complete = pack('i', 0);
+        $feed_rc = fh_stream_feed($stream, buf_ptr($chunk), length $chunk, buf_ptr($complete), buf_ptr($errp));
+        last if $feed_rc != 0 || deref_ptr($errp);
+    }
+    if (!$check_step->('feed', $feed_rc, 1)) {
+        fh_stream_free($stream);
+        return;
+    }
+    my $rp = ptr_buf();
+    $rc = fh_stream_finish($stream, buf_ptr($rp), buf_ptr($errp));
+    my $res = deref_ptr($rp);
+    if (!$check_step->('finish', $rc, $res)) {
+        fh_result_free($res) if $res;
+        fh_stream_free($stream);
+        return;
+    }
+    my $outcome = $res ? fh_result_outcome($res) : -1;
+    is($outcome, $one_shot_outcome, 'stream outcome equals one-shot');
+    record_check(name => 'streaming: outcome matches one-shot', ok => $outcome == $one_shot_outcome ? 1 : 0,
+        stream => $outcome, one_shot => $one_shot_outcome);
+    my ($trc, $tri) = $res ? read_i32(\&fh_result_checksum_matches, $res) : (-1, -1);
+    is($trc, 0, 'stream checksum accessor rc OK');
+    is($tri, $one_shot_tri, 'stream checksum equals one-shot') if $trc == 0;
+    record_check(name => 'streaming: checksum matches', ok => $trc == 0 && $tri == $one_shot_tri ? 1 : 0,
+        stream => $tri, one_shot => $one_shot_tri);
+    my $freed = 0;
+    if ($res) { fh_result_free($res); $freed++ }
+    if ($stream) { fh_stream_free($stream); $freed++ }
+    is($freed, 2, 'stream and result freed');
+    record_check(name => 'streaming: stream and result freed', ok => $freed == 2 ? 1 : 0);
+    fh_stream_free(0);
+};
+
+if (defined $opt{gfa_fixture}) {
+    subtest 'GFA plain, gzip and changed byte' => sub {
+        my $gfa = slurp_raw($opt{gfa_fixture});
+
+        my $plain = verify_bytes($engine, FH_OP_VERIFY, FH_C_AUTO, $gfa);
+        my $pout = $plain->{result} ? fh_result_outcome($plain->{result}) : -1;
+        is($pout, FH_OUTCOME_VALID, 'plain GFA outcome valid');
+        record_check(name => 'gfa plain: outcome valid', ok => $pout == FH_OUTCOME_VALID ? 1 : 0, outcome => $pout);
+        my ($prc, $ptri) = $plain->{result} ? read_i32(\&fh_result_checksum_matches, $plain->{result}) : (-1, -1);
+        is($ptri, 1, 'plain GFA checksum matches');
+        record_check(name => 'gfa plain: checksum matches', ok => $ptri == 1 ? 1 : 0, tri => $ptri);
+        $results{gfa_plain} = $plain;
+
+        my $gz = '';
+        gzip(\$gfa => \$gz) or die "gzip failed: $IO::Compress::Gzip::GzipError";
+        my $zipped = verify_bytes($engine, FH_OP_VERIFY, FH_C_AUTO, $gz);
+        my $zout = $zipped->{result} ? fh_result_outcome($zipped->{result}) : -1;
+        is($zout, FH_OUTCOME_VALID, 'gzip GFA outcome valid');
+        record_check(name => 'gfa gzip: outcome valid', ok => $zout == FH_OUTCOME_VALID ? 1 : 0, outcome => $zout);
+        my ($zrc, $ztri) = $zipped->{result} ? read_i32(\&fh_result_checksum_matches, $zipped->{result}) : (-1, -1);
+        is($ztri, 1, 'gzip GFA checksum matches');
+        record_check(name => 'gfa gzip: checksum matches', ok => $ztri == 1 ? 1 : 0, tri => $ztri);
+        $results{gfa_gzip} = $zipped;
+
+        my $tampered = $gfa;
+        if ($tampered =~ /^S\t[^\t]+\t([ACGTN])/m) {
+            my $i = $-[1];
+            my $base = $1;
+            substr($tampered, $i, 1) = $base eq 'A' ? 'C' : 'A';
+        }
+        else {
+            die 'no GFA sequence base to change';
+        }
+        my $bad = verify_bytes($engine, FH_OP_VERIFY, FH_C_AUTO, $tampered);
+        my $bout = $bad->{result} ? fh_result_outcome($bad->{result}) : -1;
+        is($bout, FH_OUTCOME_INVALID, 'changed GFA byte outcome invalid');
+        record_check(name => 'gfa changed byte: outcome invalid', ok => $bout == FH_OUTCOME_INVALID ? 1 : 0, outcome => $bout);
+        my ($brc, $btri) = $bad->{result} ? read_i32(\&fh_result_checksum_matches, $bad->{result}) : (-1, -1);
+        is($btri, 0, 'changed GFA byte checksum mismatch');
+        record_check(name => 'gfa changed byte: checksum mismatch', ok => $btri == 0 ? 1 : 0, tri => $btri);
+        $results{gfa_tampered} = $bad;
+    };
+}
+
 subtest 'ownership and cleanup' => sub {
     my $ok = 1;
     for my $k (sort keys %results) {
@@ -454,27 +593,38 @@ my $ran = Test::More->builder->current_test;
 ok($ran > 0, 'non-zero checks executed');
 record_check(name => 'non-zero checks executed', ok => $ran > 0 ? 1 : 0, count => $ran);
 
-sub required_checks_satisfied {
+# Pure accounting: every required name present exactly once and successful,
+# at least one check executed, the TAP suite passing, and no skip/todo.
+sub manifest_problems {
+    my ($checks, $required, $details, $ran, $passing) = @_;
     my (%seen, @problems);
-    for my $c (@{$receipt->{checks}}) {
+    push @problems, 'no checks executed' unless defined $ran && $ran > 0;
+    push @problems, 'TAP suite is not passing' unless $passing;
+    for my $c (@$checks) {
         my $name = $c->{name} // '';
         next if $name eq '';
         $seen{$name}++;
         push @problems, "duplicate check: $name" if $seen{$name} > 1;
         push @problems, "required check not ok: $name" if !$c->{ok};
     }
-    for my $req (@REQUIRED_CHECKS) {
+    for my $req (@$required) {
         push @problems, "missing required check: $req" if !$seen{$req};
     }
-    my $builder = eval { Test::More->builder };
-    if ($builder) {
-        for my $d ($builder->details) {
-            my $type = $d->{type} || '';
-            my $name = $d->{name} || '(unnamed)';
-            push @problems, "TAP skip not allowed: $name" if $type eq 'skip';
-            push @problems, "TAP todo not allowed: $name" if $type eq 'todo';
-        }
+    for my $d (@$details) {
+        my $type = $d->{type} || '';
+        my $name = $d->{name} || '(unnamed)';
+        push @problems, "TAP skip not allowed: $name" if $type eq 'skip';
+        push @problems, "TAP todo not allowed: $name" if $type eq 'todo';
     }
+    return @problems;
+}
+
+sub required_checks_satisfied {
+    my $builder = eval { Test::More->builder };
+    my @details = $builder ? $builder->details : ();
+    my $ran = $builder ? $builder->current_test : 0;
+    my $passing = $builder && $builder->is_passing ? 1 : 0;
+    my @problems = manifest_problems($receipt->{checks}, \@REQUIRED_CHECKS, \@details, $ran, $passing);
     return (scalar(@problems) == 0, \@problems);
 }
 
