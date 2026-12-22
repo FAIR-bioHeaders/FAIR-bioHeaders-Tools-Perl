@@ -1,0 +1,184 @@
+name: Perl ABI 0.7 candidate (disposable)
+
+# Separate disposable candidate for core-v0.10.0. It does NOT change the
+# accepted ABI 0.6 pin: no file in the repository is repinned, and this
+# workflow is dispatch-only so it never substitutes for the 0.6 job.
+# Native Perl + Rust only (no Python).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tools_commit:
+        description: Tools commit to qualify (default core-v0.10.0)
+        required: false
+        default: e58c81895ffdd6023319286974bd65a605187b1e
+  push:
+    # A dispatch-only workflow cannot be dispatched until it is on the
+    # default branch; a push to this dedicated ref runs the same candidate.
+    branches: [abi07-candidate]
+
+permissions:
+  contents: read
+
+jobs:
+  abi07-candidate:
+    name: ABI 0.7 candidate (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TOOLS_COMMIT: ${{ inputs.tools_commit || 'e58c81895ffdd6023319286974bd65a605187b1e' }}
+      EXPECT_ABI_MAJOR: "0"
+      EXPECT_ABI_MINOR: "7"
+      EXPECT_ENGINE: "0.10.0"
+    steps:
+      - name: Checkout Perl repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout pinned Tools source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: ${{ inputs.tools_commit || 'e58c81895ffdd6023319286974bd65a605187b1e' }}
+          path: tools-src
+
+      - name: Checkout ABI 0.6 source for the reverse-direction control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: b1f1468eee8a6594a2d699137780fcca90faa74a
+          path: tools-src-06
+
+      - name: Verify pinned Tools identity
+        run: |
+          test "$(git -C tools-src rev-parse HEAD)" = "$TOOLS_COMMIT"
+          test "$(git -C tools-src-06 rev-parse HEAD)" = b1f1468eee8a6594a2d699137780fcca90faa74a
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, immutable SHA
+        with:
+          toolchain: 1.100.0
+
+      - name: Install Perl FFI::Platypus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpanminus libffi-dev
+          cpanm --notest --local-lib-contained perl-local FFI::Platypus
+
+      - name: Build exact libfhcore (ABI 0.7)
+        working-directory: tools-src
+        run: |
+          cargo build --locked -p fair-bioheaders-tools-capi --lib
+          test -f target/debug/libfhcore.so
+
+      - name: Build exact libfhcore (ABI 0.6, reverse-direction control)
+        working-directory: tools-src-06
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/abi06-target
+        run: |
+          cargo build --locked -p fair-bioheaders-tools-capi --lib
+          test -f "$CARGO_TARGET_DIR/debug/libfhcore.so"
+
+      - name: Record candidate digests
+        run: |
+          lib=tools-src/target/debug/libfhcore.so
+          header=tools-src/crates/fair-bioheaders-tools-capi/include/fhcore.h
+          fasta=tools-src/examples/fhgff3/genome.fhr.fasta
+          gfa=tools-src/examples/example.fhr.gfa
+          {
+            echo "engine_source=$TOOLS_COMMIT"
+            echo "expected_abi=$EXPECT_ABI_MAJOR.$EXPECT_ABI_MINOR engine=$EXPECT_ENGINE"
+            sha256sum "$lib" "$header" "$fasta" "$gfa"
+            echo "engine_wheel_package_digest=NOT_RUN (no 0.10.0 wheel built or installed in this candidate)"
+            echo "historical_abi06_libfhcore_sha256=ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de (distinct; not reused)"
+            echo "reverse_control_abi06_source=b1f1468eee8a6594a2d699137780fcca90faa74a (fresh local build, not the historical binary)"
+            sha256sum "$PWD/abi06-target/debug/libfhcore.so" "$PWD/tools-src-06/crates/fair-bioheaders-tools-capi/include/fhcore.h"
+          } | tee "$RUNNER_TEMP/abi07-identities.txt"
+          cat "$RUNNER_TEMP/abi07-identities.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # The standalone probe's GFA/streaming extension lives in PR #23; the
+      # installed-distribution controls below cover GFA independently.
+      - name: Standalone probe at ABI 0.7
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/tools-src/target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major "$EXPECT_ABI_MAJOR" \
+            --expect-abi-minor "$EXPECT_ABI_MINOR" \
+            --expect-engine "$EXPECT_ENGINE" \
+            --receipt "$RUNNER_TEMP/abi07-probe-receipt.json"
+          jq -e '.status=="PASS" and .tests.required_checks_ok==1' "$RUNNER_TEMP/abi07-probe-receipt.json"
+          jq '{status, artifact_sha256:.artifact.sha256, fixture_sha256:.fixture.sha256, gfa_fixture_sha256:.gfa_fixture.sha256, tests}' \
+            "$RUNNER_TEMP/abi07-probe-receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Installed-distribution controls at ABI 0.7
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+          FHCORE_LIB: ${{ github.workspace }}/tools-src/target/debug/libfhcore.so
+          FHCORE_FIXTURE: ${{ github.workspace }}/tools-src/examples/fhgff3/genome.fhr.fasta
+          FHCORE_GFA_FIXTURE: ${{ github.workspace }}/tools-src/examples/example.fhr.gfa
+          FHCORE_EXPECT_ABI_MAJOR: "0"
+          FHCORE_EXPECT_ABI_MINOR: "7"
+          FHCORE_EXPECT_ENGINE: "0.10.0"
+          FHCORE_REQUIRE_INSTALLED_VERIFY: "1"
+        run: prove -v t/installed-verify-controls.t
+
+      - name: Forward version incompatibility (0.6 expectations, 0.7 library)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          set +e
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/tools-src/target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+            > "$RUNNER_TEMP/forward.log" 2>&1
+          rc=$?
+          set -e
+          grep -q 'Bail out!.*candidate ABI does not match expected identity' "$RUNNER_TEMP/forward.log"
+          test "$rc" -ne 0
+          echo "forward refusal exit=$rc (expected nonzero)"
+
+      - name: Reverse version incompatibility (0.6 library)
+        env:
+          PERL5LIB: ${{ github.workspace }}/perl-local/lib/perl5
+        run: |
+          set +e
+          # Same 0.6 artifact must be accepted at its own identity ...
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/abi06-target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src-06/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+            > "$RUNNER_TEMP/reverse-own.log" 2>&1
+          own_rc=$?
+          # ... and refused when asked to be the 0.7 identity.
+          perl scripts/ffi_fasta_verification.pl \
+            --lib "$PWD/abi06-target/debug/libfhcore.so" \
+            --fixture "$PWD/tools-src-06/examples/fhgff3/genome.fhr.fasta" \
+            --expect-abi-major 0 --expect-abi-minor 7 --expect-engine 0.10.0 \
+            > "$RUNNER_TEMP/reverse.log" 2>&1
+          rev_rc=$?
+          set -e
+          test "$own_rc" -eq 0
+          grep -q 'Bail out!.*candidate ABI does not match expected identity' "$RUNNER_TEMP/reverse.log"
+          test "$rev_rc" -ne 0
+          echo "0.6 library at its own identity exit=$own_rc; at 0.7 expectations exit=$rev_rc (expected nonzero)"
+
+      - name: Published engine package digest (measured bytes)
+        run: |
+          # PEP 691 simple JSON: clean, jq-parseable file hashes.
+          meta=$(curl -fsS -H 'Accept: application/vnd.pypi.simple.v1+json' https://pypi.org/simple/fair-bioheaders-tools/)
+          name=fair_bioheaders_tools-0.10.0.tar.gz
+          echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | [.filename, .hashes.sha256] | @tsv' | tee "$RUNNER_TEMP/pypi-files.txt"
+          url=$(echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | .url')
+          expected=$(echo "$meta" | jq -r --arg n "$name" '.files[] | select(.filename==$n) | .hashes.sha256')
+          test -n "$url"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/engine-package.tar.gz"
+          measured=$(sha256sum "$RUNNER_TEMP/engine-package.tar.gz" | cut -d' ' -f1)
+          test "$measured" = "$expected"
+          echo "engine_package_sdist_sha256=$measured (measured bytes match the index metadata)"
+          {
+            echo "engine_package_identity: $name"
+            echo "engine_package_sdist_sha256: $measured"
+          } >> "$GITHUB_STEP_SUMMARY"
